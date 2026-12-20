@@ -67,6 +67,8 @@ class Config:
         self.lookback = int(env("MOMENTUM_DAYS", "60"))
         self.symbol = env("SYMBOL", "PAXGUSDT")
         self.site_url = env("SITE_URL", "")
+        self.bot_link = env("BOT_LINK", "t.me/Arix01_bot")
+        self.review_after_days = int(env("REVIEW_AFTER_DAYS", "30"))
         # PLANS: key:label:price_usd:days:tier,...  (tier = basic or vip)
         raw = env("PLANS", "monthly:Basic 1 month:29:30:basic,"
                            "quarterly:Basic 3 months:79:90:basic,"
@@ -106,7 +108,8 @@ class DB:
         self.c.executescript(SCHEMA)
         have = {r["name"] for r in self.c.execute("PRAGMA table_info(users)")}
         for col, typ in (("vip_expires", "REAL DEFAULT 0"), ("in_vip", "INTEGER DEFAULT 0"),
-                         ("vip_reminded", "INTEGER DEFAULT 0")):
+                         ("vip_reminded", "INTEGER DEFAULT 0"), ("first_paid", "REAL DEFAULT 0"),
+                         ("review_state", "INTEGER DEFAULT 0")):
             if col not in have:
                 self.c.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
         self.c.commit()
@@ -303,6 +306,64 @@ def result_card(trade, total=None, n_trades=None, test=False):
     im.save(buf, "PNG")
     return buf.getvalue()
 
+def signal_image(s, prev, pos, closed_trade, bot_link):
+    """PNG bytes of a 1080x1350 social post for today's signal."""
+    import io
+    from PIL import Image, ImageDraw
+    W, Hh, m = 1080, 1350, 80
+    hold = s["signal"] == "HOLD"
+    changed = prev is not None and prev != s["signal"]
+    if changed and hold:
+        word, col, line = "BUY", (10, 150, 70), "The trend turned up. Signal to open a gold position."
+    elif changed:
+        word, col, line = "CLOSE", (228, 0, 43), "The trend turned down. Signal to sell and move to cash."
+    elif hold:
+        word, col, line = "HOLD", (255, 255, 255), "Trend still up. No action today."
+    else:
+        word, col, line = "STAY OUT", (170, 170, 170), "Trend still down. No action today."
+    im = Image.new("RGB", (W, Hh), (14, 14, 14))
+    d = ImageDraw.Draw(im)
+    d.text((m, 70), "GOLD", font=_font(48), fill=(255, 255, 255))
+    d.text((m + d.textlength("GOLD", font=_font(48)), 70), "TREND", font=_font(48), fill=(228, 0, 43))
+    when = datetime.strptime(s["date"], "%Y-%m-%d").strftime("%d %b %Y")
+    d.text((m, 180), f"Today's gold signal · {when}", font=_font(40, False), fill=(190, 190, 190))
+    size = 250
+    while size > 90 and d.textlength(word, font=_font(size)) > W - 2 * m:
+        size -= 10
+    d.text((m, 250), word, font=_font(size), fill=col)
+    y = 250 + size + 40
+    # wrap the explanation
+    words, cur, lines = line.split(), "", []
+    for w_ in words:
+        t = (cur + " " + w_).strip()
+        if d.textlength(t, font=_font(44)) <= W - 2 * m:
+            cur = t
+        else:
+            lines.append(cur); cur = w_
+    lines.append(cur)
+    for ln in lines:
+        d.text((m, y), ln, font=_font(44), fill=(255, 255, 255)); y += 60
+    y += 30
+    d.rectangle([m, y, W - m, y + 6], fill=(255, 255, 255)); y += 40
+    rows = [("Gold (PAXG)", money(s["price"])), ("60-day change", pct(s["mom"]))]
+    if closed_trade:
+        rows.append(("Trade result", pct(closed_trade["result"])))
+    elif hold and pos and not changed:
+        rows.append(("Open trade", f"{pct(s['price'] / pos['entry'] - 1)} so far"))
+    for k, v in rows:
+        d.text((m, y), k, font=_font(38, False), fill=(170, 170, 170))
+        d.text((m + 400, y), v, font=_font(44), fill=(255, 255, 255))
+        y += 75
+    d.rectangle([m, Hh - 230, W - m, Hh - 226], fill=(80, 80, 80))
+    d.text((m, Hh - 200), "One signal a day on Telegram:", font=_font(36, False), fill=(190, 190, 190))
+    d.text((m, Hh - 150), bot_link, font=_font(52), fill=(255, 255, 255))
+    d.text((m, Hh - 75), "Not financial advice. Past results do not guarantee future results.",
+           font=_font(24, False), fill=(150, 150, 150))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # NOWPayments
 # ---------------------------------------------------------------------------
@@ -369,6 +430,26 @@ class Bot:
             log.warning("Telegram sendPhoto failed: %s", data.get("description"))
         return data.get("result")
 
+    async def send_social(self, s, prev, pos, closed_trade, test=False):
+        """Send admins a ready-to-post social image of today's signal (and the result card)."""
+        try:
+            png = signal_image(s, prev, pos, closed_trade, self.cfg.bot_link)
+        except Exception:
+            log.exception("social image failed")
+            return
+        flip = prev is not None and prev != s["signal"]
+        word = ("BUY" if s["signal"] == "HOLD" else "CLOSE") if flip else ("HOLD" if s["signal"] == "HOLD" else "STAY OUT")
+        cap = ("📲 Ready to post on TikTok / Instagram" + (" (TEST)" if test else "") +
+               f"\nSuggested caption: Today's gold signal: {word}. "
+               f"One signal a day on Telegram, link in bio. #gold #trading #xauusd")
+        for a in self.cfg.admin_ids:
+            try:
+                await self.send_photo(a, png, cap.replace("_", " "))
+                if closed_trade and not test:
+                    await self.post_result_card(closed_trade, [a])
+            except Exception:
+                log.exception("sending social image failed")
+
     async def post_result_card(self, trade, chats, test=False):
         trades = self.db.get_json("trades", [])
         total = 1.0
@@ -418,9 +499,13 @@ class Bot:
             return
         uid = m["from"]["id"]
         self.db.touch_user(uid, m["from"].get("username"))
-        text = (m.get("text") or "").strip()
+        text = (m.get("text") or m.get("caption") or "").strip()
         cmd, *args = text.split() or [""]
         cmd = cmd.split("@")[0].lower()
+        u = self.db.user(uid)
+        if not cmd.startswith("/") and u and u["review_state"] == 1 and uid not in self.cfg.admin_ids:
+            await self.receive_review(m, uid)
+            return
 
         if cmd in ("/start", "/plans", "/renew"):
             status = self.status_lines(uid)
@@ -452,13 +537,50 @@ class Bot:
                     done = True
             if not done:
                 await self.send(uid, "You don't have an active subscription. Send /start to subscribe.")
+        elif cmd == "/review":
+            if self.active(uid, "basic") or self.active(uid, "vip"):
+                self.db.x("UPDATE users SET review_state=1 WHERE id=?", uid)
+                await self.send(uid, self.review_prompt())
+            else:
+                await self.send(uid, "Reviews are for members. Send /start to subscribe.")
         elif cmd == "/myid":
             await self.send(uid, f"Your Telegram ID is `{uid}`")
         elif cmd == "/help":
             await self.send(uid, "/start – plans and payment\n/status – your subscription\n"
-                                 "/signal – today's signal (members)\n/join – new channel invite (members)")
+                                 "/signal – today's signal (members)\n/join – new channel invite (members)\n"
+                                 "/review – send us your review (members)")
         elif uid in self.cfg.admin_ids:
             await self.admin(uid, cmd, args)
+
+    @staticmethod
+    def review_prompt():
+        return ("⭐ *How is GoldTrend going for you?*\n\n"
+                "Reply to this message with a few words about your experience, and a screenshot if you like "
+                "(your real results, good or bad).\n\n"
+                "If we may share it on our pages, add *\"OK to share\"*. "
+                "We always hide your name and username.")
+
+    async def receive_review(self, m, uid):
+        self.db.x("UPDATE users SET review_state=2 WHERE id=?", uid)
+        u = self.db.user(uid)
+        share = "ok to share" in ((m.get("text") or m.get("caption") or "").lower())
+        for a in self.cfg.admin_ids:
+            await self.send(a, f"⭐ New member review from `{uid}`"
+                               f"{' (@' + u['username'] + ')' if u and u['username'] else ''}"
+                               f"\nPermission to share: *{'YES' if share else 'not given'}*"
+                               "\nBlur their name and username before posting. Don't edit the numbers.")
+            await self.tg("forwardMessage", chat_id=a, from_chat_id=uid, message_id=m["message_id"])
+        await self.send(uid, "🙏 Thank you! Your review was sent to the GoldTrend team.")
+
+    async def review_requests(self):
+        cutoff = time.time() - self.cfg.review_after_days * 86400
+        now = time.time()
+        for u in self.db.q("SELECT * FROM users WHERE first_paid>0 AND first_paid<? AND review_state=0 "
+                           "AND (expires>? OR vip_expires>?)", cutoff, now, now):
+            if u["id"] in self.cfg.admin_ids:
+                continue
+            self.db.x("UPDATE users SET review_state=1 WHERE id=?", u["id"])
+            await self.send(u["id"], self.review_prompt())
 
     async def admin(self, uid, cmd, args):
         if cmd == "/stats":
@@ -480,6 +602,9 @@ class Bot:
         elif cmd == "/postsignal":
             await self.daily_signal(force=True)
             await self.send(uid, "Signal posted.")
+        elif cmd == "/testsocial":
+            s = await market(self.http, self.cfg.symbol, self.cfg.lookback)
+            await self.send_social(s, self.db.get_state("last_signal"), self.db.get_json("position"), None, test=True)
         elif cmd == "/testcard":
             sample = {"entry": 3500.0, "date": "2026-10-01", "exit": 3850.0, "exit_date": "2026-12-01", "result": 0.10}
             await self.post_result_card(sample, [uid], test=True)
@@ -552,6 +677,8 @@ class Bot:
                 return web.Response(text="amount mismatch")
             self.db.x("UPDATE payments SET credited=1 WHERE order_id=?", order_id)
             exp = self.db.extend(p["user_id"], plan["tier"], plan["days"])
+            self.db.x("UPDATE users SET first_paid=? WHERE id=? AND (first_paid IS NULL OR first_paid=0)",
+                      time.time(), p["user_id"])
             await self.invite(p["user_id"], plan["tier"], exp)
             for a in self.cfg.admin_ids:
                 await self.send(a, f"💰 New payment: ${p['price']:g} ({plan['label']}) from {p['user_id']}")
@@ -612,6 +739,7 @@ class Bot:
             await self.send(self.channel(tier), text)
         if closed_trade:
             await self.post_result_card(closed_trade, [self.channel(t) for t in TIERS])
+        await self.send_social(s, prev, pos, closed_trade)
         self.db.set_state("last_signal", s["signal"])
         self.db.set_state("last_post", today)
         log.info("Posted signal %s (prev=%s)", s["signal"], prev)
@@ -651,7 +779,7 @@ class Bot:
 
     async def scheduler(self):
         jobs = (self.daily_signal, lambda: self.vip_update("midday"),
-                lambda: self.vip_update("evening"), self.expiries)
+                lambda: self.vip_update("evening"), self.expiries, self.review_requests)
         while True:
             for job in jobs:
                 try:
