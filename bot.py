@@ -248,6 +248,61 @@ def vip_text(kind, s, pos):
     return "\n".join(lines)
 
 
+
+# ---------------------------------------------------------------------------
+# Result card image (posted when a trade closes)
+# ---------------------------------------------------------------------------
+def _font(size, bold=True):
+    from PIL import ImageFont
+    for path in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def result_card(trade, total=None, n_trades=None, test=False):
+    """PNG bytes of a 1080x1080 result card for a closed trade."""
+    import io
+    from PIL import Image, ImageDraw
+    win = trade["result"] > 0
+    accent = (10, 150, 70) if win else (228, 0, 43)
+    W = 1080
+    im = Image.new("RGB", (W, W), (14, 14, 14))
+    d = ImageDraw.Draw(im)
+    m = 80
+    d.text((m, 70), "GOLD", font=_font(52), fill=(255, 255, 255))
+    d.text((m + d.textlength("GOLD", font=_font(52)), 70), "TREND", font=_font(52), fill=(228, 0, 43))
+    d.text((m, 170), "TRADE CLOSED" + ("  ·  TEST" if test else ""), font=_font(44), fill=(190, 190, 190))
+    big, size = pct(trade["result"]), 230
+    while size > 80 and d.textlength(big, font=_font(size)) > W - 2 * m:
+        size -= 10
+    d.text((m, 240 + (230 - size) // 2), big, font=_font(size), fill=accent)
+    d.rectangle([m, 530, W - m, 538], fill=(255, 255, 255))
+    rows = [("Bought", f"{money(trade['entry'])}  on {trade['date']}"),
+            ("Sold", f"{money(trade['exit'])}  on {trade['exit_date']}"),
+            ("$1,000 example", f"$1,000 → {money(1000 * (1 + trade['result']))}")]
+    y = 575
+    for k, v in rows:
+        d.text((m, y), k, font=_font(36, False), fill=(170, 170, 170))
+        d.text((m + 340, y), v, font=_font(40), fill=(255, 255, 255))
+        y += 80
+    if total is not None and n_trades:
+        d.text((m, y + 10), f"All trades since launch: {pct(total)} ({n_trades} trade{'s' if n_trades != 1 else ''})",
+               font=_font(36), fill=(255, 255, 255))
+    d.rectangle([m, 935, W - m, 939], fill=(80, 80, 80))
+    for i, line in enumerate(("Gold (PAXG) momentum signal, before fees. Every trade is posted, win or loss.",
+                              "Not financial advice. Past results do not guarantee future results.")):
+        d.text((m, 958 + i * 36), line, font=_font(22, False), fill=(150, 150, 150))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
 # ---------------------------------------------------------------------------
 # NOWPayments
 # ---------------------------------------------------------------------------
@@ -298,6 +353,38 @@ class Bot:
         if buttons:
             p["reply_markup"] = {"inline_keyboard": buttons}
         return await self.tg("sendMessage", **p)
+
+    async def send_photo(self, chat_id, png, caption=""):
+        if not chat_id:
+            return None
+        from aiohttp import FormData
+        form = FormData()
+        form.add_field("chat_id", str(chat_id))
+        form.add_field("caption", caption)
+        form.add_field("parse_mode", "Markdown")
+        form.add_field("photo", png, filename="result.png", content_type="image/png")
+        async with self.http.post(f"{self.api}/sendPhoto", data=form) as r:
+            data = await r.json()
+        if not data.get("ok"):
+            log.warning("Telegram sendPhoto failed: %s", data.get("description"))
+        return data.get("result")
+
+    async def post_result_card(self, trade, chats, test=False):
+        trades = self.db.get_json("trades", [])
+        total = 1.0
+        for t in trades:
+            total *= 1 + t["result"]
+        try:
+            png = result_card(trade, total - 1 if trades else None, len(trades), test=test)
+        except Exception:
+            log.exception("result card failed")
+            return
+        word = "✅ Winning trade" if trade["result"] > 0 else "❌ Losing trade"
+        for c in chats:
+            try:
+                await self.send_photo(c, png, f"{word}: *{pct(trade['result'])}*")
+            except Exception:
+                log.exception("sending result card failed")
 
     def active(self, uid, tier):
         return (self.db.expires(uid, tier) or 0) > time.time()
@@ -394,6 +481,9 @@ class Bot:
         elif cmd == "/postsignal":
             await self.daily_signal(force=True)
             await self.send(uid, "Signal posted.")
+        elif cmd == "/testcard":
+            sample = {"entry": 3500.0, "date": "2026-10-01", "exit": 3850.0, "exit_date": "2026-12-01", "result": 0.10}
+            await self.post_result_card(sample, [uid], test=True)
         elif cmd == "/postupdate":
             kind = args[0] if args and args[0] in ("midday", "evening") else "evening"
             await self.vip_update(kind, force=True)
@@ -521,6 +611,8 @@ class Bot:
         text = signal_text(s, prev, pos, closed_trade)
         for tier in TIERS:
             await self.send(self.channel(tier), text)
+        if closed_trade:
+            await self.post_result_card(closed_trade, [self.channel(t) for t in TIERS])
         self.db.set_state("last_signal", s["signal"])
         self.db.set_state("last_post", today)
         log.info("Posted signal %s (prev=%s)", s["signal"], prev)
