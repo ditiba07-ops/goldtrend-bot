@@ -61,9 +61,9 @@ class Config:
         self.port = int(env("PORT", "8080"))
         self.db_path = env("DB_PATH", "goldtrend.db")
         # Hours in UTC. Skopje is UTC+1 in winter, UTC+2 in summer.
-        self.signal_hour_utc = int(env("SIGNAL_HOUR_UTC", "8"))     # 09:00 Skopje (winter)
-        self.midday_hour_utc = int(env("MIDDAY_HOUR_UTC", "13"))    # 14:00 Skopje (winter)
-        self.evening_hour_utc = int(env("EVENING_HOUR_UTC", "19"))  # 20:00 Skopje (winter)
+        self.signal_hour_utc = int(env("SIGNAL_HOUR_UTC", "15"))    # 16:00 Skopje (winter)
+        self.midday_hour_utc = int(env("MIDDAY_HOUR_UTC", "16"))    # 17:00 Skopje (winter)
+        self.evening_hour_utc = int(env("EVENING_HOUR_UTC", "17"))  # 18:00 Skopje (winter)
         self.lookback = int(env("MOMENTUM_DAYS", "60"))
         self.symbol = env("SYMBOL", "PAXGUSDT")
         self.site_url = env("SITE_URL", "")
@@ -219,7 +219,7 @@ def signal_text(s, prev, pos, closed_trade=None):
 
 def vip_text(kind, s, pos):
     hold = s["signal"] == "HOLD"
-    title = "☀️ *VIP midday update*" if kind == "midday" else "🌙 *VIP evening update*"
+    title = "☀️ *VIP 17:00 update*" if kind == "midday" else "🌙 *VIP 18:00 update*"
     lines = [title, "",
              f"Gold now: {money(s['live'])} ({pct(s['today'])} today)",
              f"Current signal: {'🟢 HOLDING GOLD' if hold else '⚪ OUT (cash)'}"]
@@ -240,11 +240,11 @@ def vip_text(kind, s, pos):
     if kind == "evening":
         lines.append("")
         if flip_likely:
-            lines.append(f"⚠️ *Early warning:* if gold closes near this price tonight, tomorrow's signal "
+            lines.append(f"⚠️ *Early warning:* if gold closes near this price at midnight, tomorrow's 16:00 signal "
                          f"will be *{'CLOSE YOUR POSITION' if hold else 'BUY GOLD'}*.")
         else:
             lines.append("✅ No signal change expected tomorrow.")
-    lines += ["", "_Information only. Act on the official morning signal._"]
+    lines += ["", "_Information only. Act on the official 16:00 signal._"]
     return "\n".join(lines)
 
 
@@ -341,8 +341,8 @@ class Bot:
             site = f"\nResults: {self.cfg.site_url}\n" if self.cfg.site_url else ""
             await self.send(uid,
                 "*GoldTrend* — gold momentum signals.\n\n"
-                "*Basic:* the daily signal (buy / close / hold / stay out) in a private channel.\n"
-                "*VIP:* the daily signal plus midday and evening updates: live price, your open "
+                "*Basic:* the daily signal at 16:00 (buy / close / hold / stay out) in a private channel.\n"
+                "*VIP:* the daily signal plus updates at 17:00 and 18:00: live price, your open "
                 "trade's result, how close the next signal change is, and early warnings.\n"
                 f"{site}\n{status}Choose a plan (paid in USDT on Tron):\n\n"
                 "_Backtested results, not a guarantee. You can lose money. "
