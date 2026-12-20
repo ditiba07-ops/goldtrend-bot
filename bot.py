@@ -432,8 +432,7 @@ class Bot:
                 "*VIP:* the daily signal plus updates at 17:00 and 18:00: live price, your open "
                 "trade's result, how close the next signal change is, and early warnings.\n"
                 f"{site}\n{status}Choose a plan (paid in USDT on Tron):\n\n"
-                "_Backtested results, not a guarantee. You can lose money. "
-                "VIP makes sense mainly for larger trading accounts._",
+                "_Backtested results, not a guarantee. You can lose money._",
                 self.plan_buttons())
         elif cmd == "/status":
             st = self.status_lines(uid)
