@@ -617,7 +617,7 @@ class Bot:
             await self.send(uid, f"VIP {kind} update posted.")
         elif cmd in ("/fx", "/fxpause", "/fxresume", "/fxcloseall"):
             if not self.fx:
-                await self.send(uid, "The forex agent is not set up. Add OANDA_TOKEN and OANDA_ACCOUNT.")
+                await self.send(uid, "The trading agent is not set up. Add OANDA_TOKEN and OANDA_ACCOUNT.")
                 return
             try:
                 text = await self.fx.command(cmd)
@@ -870,8 +870,8 @@ async def main():
     try:
         bot.fx = forex.Agent.from_env(bot.http, bot.db, bot.fx_notify)
     except ValueError as e:         # a bad forex setting must not stop the signal bot
-        log.error("Forex agent not started: %s", e)
-        await bot.fx_notify(f"Forex agent not started: {e}")
+        log.error("Trading agent not started: %s", e)
+        await bot.fx_notify(f"Trading agent not started: {e}")
     if bot.fx:
         jobs.append(bot.fx_loop())
     await asyncio.gather(*jobs)

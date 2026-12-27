@@ -1,133 +1,108 @@
 """
-Forex auto-trader: trades many currency pairs plus gold and silver on an OANDA account.
+Auto-trader for gold and world stock indices on an OANDA account.
 
 Runs inside bot.py when OANDA_TOKEN and OANDA_ACCOUNT are set. DEMO ONLY: it talks to
-OANDA's practice server, because these rules lost money in the backtest. See README.md.
+OANDA's practice server. See README.md for test results, including the currency
+strategies that were tried and dropped because they did not make money.
 
-Rules, checked once per closed daily candle (the backtest runs this same code):
-  * Open   in the direction of the 250-day trend (strongest trends first).
-  * Close  when that trend turns, or when the stop loss is hit.
-  * Stop   8 daily standard deviations away; follows the price, never moves back.
-  * Size   so that hitting the first stop costs RISK of the account.
-  * After a stop-out, that pair waits until its trend signal has reset.
+Rules, checked once per closed daily candle (forex_backtest.py runs this same code):
+  * Buy    when the average price of the last month is above that of a year earlier.
+  * Close  when it no longer is. It never sells short.
+  * Size   calmer markets get bigger positions. Half the risk budget is for metals,
+           half for stock indices. Resized when more than 25% off target.
+  * Stop   an emergency stop loss 25% below entry; after it is hit, that market waits
+           until its trend has reset.
 """
 import asyncio
 import logging
 import math
 import os
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from itertools import combinations
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger("forex")
 
-LOOKBACKS = (250,)     # with several, all must agree to open and most must agree to stay
-VOL_DAYS = 20
-STOP_VOLS = 8.0
-MIN_CLOSES = max(LOOKBACKS) + 1
-# Market convention: the currency further left is the base (EUR_USD, AUD_JPY, ...).
-CURRENCIES = ("EUR", "GBP", "AUD", "NZD", "USD", "CAD", "CHF", "JPY")
-FX_PAIRS = ["_".join(p) for p in combinations(CURRENCIES, 2)]
-DEFAULT_INSTRUMENTS = FX_PAIRS + ["XAU_USD", "XAG_USD"]
+MONTH, YEAR = 21, 252
+MIN_CLOSES = YEAR + MONTH
+TARGET_VOL = 0.10              # yearly volatility if a whole budget sat in one market
+MAX_WEIGHT = 1.0               # one position is never larger than the account
+DRIFT = 0.25                   # resize when this far off target
+STOP = 0.25
+METALS = ("XAU", "XAG")
+DEFAULT_INSTRUMENTS = ["XAU_USD", "SPX500_USD", "NAS100_USD", "DE30_EUR", "UK100_GBP", "FR40_EUR",
+                       "EU50_EUR", "JP225_USD", "HK33_HKD", "AU200_AUD"]
 
 
 # ---------------------------------------------------------------------------
-# Strategy (no network, no clock: shared by the live agent and the backtest)
+# Strategy (no network, no clock: shared by the agent and the backtest)
 # ---------------------------------------------------------------------------
-@dataclass
-class Limits:
-    risk: float = 0.005            # share of equity lost if the first stop is hit
-    max_trades: int = 10           # slots
-    max_per_currency: int = 3      # trades betting the same way on one currency
-    max_notional: float = 1.0      # size of one trade, as a multiple of equity
-
-
-@dataclass
-class Position:
-    side: int                      # +1 buy, -1 sell
-    stop: float
-
-
 @dataclass
 class Open:
     instrument: str
-    side: int
     units: float
     stop: float
 
 
 @dataclass
 class Plan:
-    close: list = field(default_factory=list)
-    stops: dict = field(default_factory=dict)
+    close: list = field(default_factory=list)      # sell everything
+    resize: list = field(default_factory=list)     # sell, then buy the new size from `open`
     open: list = field(default_factory=list)
-    blocked: dict = field(default_factory=dict)
+    blocked: list = field(default_factory=list)
+
+
+def shares(names):
+    """Risk budget per market: half to metals, half to the rest, equal within each."""
+    metals = [n for n in names if n[:3] in METALS]
+    rest = [n for n in names if n not in metals]
+    groups = [g for g in (metals, rest) if g]
+    return {n: 1 / len(groups) / len(g) for g in groups for n in g}
 
 
 def analyse(closes):
-    """-> (score -1..1, strength, daily volatility as a fraction of price)."""
-    last = closes[-1]
-    rets = [closes[i] / closes[i - 1] - 1 for i in range(-VOL_DAYS, 0)]
-    mean = sum(rets) / len(rets)
-    vol = math.sqrt(sum((r - mean) ** 2 for r in rets) / (len(rets) - 1))
-    moms = [last / closes[-1 - n] - 1 for n in LOOKBACKS]
-    score = sum((m > 0) - (m < 0) for m in moms) / len(moms)
-    strength = sum(abs(m) / math.sqrt(n) for m, n in zip(moms, LOOKBACKS)) / vol if vol else 0.0
-    return score, strength, vol
+    """-> (trend is up, yearly volatility)"""
+    now = sum(closes[-MONTH:]) / MONTH
+    before = sum(closes[-MONTH - YEAR:-YEAR]) / MONTH
+    rets = [closes[i] / closes[i - 1] - 1 for i in range(-YEAR, 0)]
+    mean = sum(rets) / YEAR
+    return now > before, math.sqrt(sum((r - mean) ** 2 for r in rets) / (YEAR - 1) * YEAR)
 
 
-def bets(instrument, side):
-    base, quote = instrument.split("_")
-    return (base, side), (quote, -side)
-
-
-def make_plan(closes, positions, blocked, equity, quote_value, limits, skip=()):
-    """closes: {instrument: closed daily prices}; positions: {instrument: Position};
-    blocked: {instrument: side} stopped out and not yet reset;
+def make_plan(closes, held, blocked, equity, quote_value, share, size=1.0, steps=None):
+    """closes: {market: closed daily prices}; held: {market: units now owned};
+    blocked: markets stopped out whose trend has not reset yet;
     quote_value: {currency: value of 1 unit in account currency};
-    skip: instruments where nothing new may be opened."""
+    share: from shares(); size: overall multiplier; steps: {market: smallest unit}."""
     plan = Plan()
-    info = {i: analyse(c) for i, c in closes.items() if len(c) >= MIN_CLOSES}
-    kept = {}
-    for name, pos in positions.items():
-        if name not in info:       # no data today: leave it to its stop loss
-            kept[name] = pos.side
-            continue
-        score, _, vol = info[name]
-        if score * pos.side <= 0:
-            plan.close.append(name)
-            continue
-        kept[name] = pos.side
-        stop = closes[name][-1] * (1 - pos.side * STOP_VOLS * vol)
-        if (stop - pos.stop) * pos.side > 0:
-            plan.stops[name] = stop
-
-    for name, side in blocked.items():
-        if name not in info or info[name][0] * side == 1:
-            plan.blocked[name] = side
-
-    used = Counter(b for name, side in kept.items() for b in bets(name, side))
-    slots = limits.max_trades - len(kept)
-    wanted = sorted((n for n, (score, _, vol) in info.items() if abs(score) == 1 and vol > 0),
-                    key=lambda n: -info[n][1])
-    for name in wanted:
-        if slots <= 0:
-            break
-        score, _, vol = info[name]
-        side = int(score)
+    for name in blocked:
+        if name not in closes:
+            plan.blocked.append(name)
+    for name, c in closes.items():
+        units = held.get(name, 0)
         value = quote_value.get(name.split("_")[1])
-        if (name in positions or name in skip or plan.blocked.get(name) == side or not value
-                or any(used[b] >= limits.max_per_currency for b in bets(name, side))):
+        if len(c) < MIN_CLOSES or not value:
+            if name in blocked:
+                plan.blocked.append(name)
             continue
-        price = closes[name][-1]
-        dist = price * STOP_VOLS * vol
-        units = min(equity * limits.risk / (dist * value),
-                    equity * limits.max_notional / (price * value))
-        plan.open.append(Open(name, side, units, price - side * dist))
-        used.update(bets(name, side))
-        slots -= 1
+        up, vol = analyse(c)
+        if not up or units < 0:
+            if units:
+                plan.close.append(name)
+            continue
+        if name in blocked:
+            plan.blocked.append(name)
+            continue
+        if not vol:
+            continue
+        weight = min(share[name] * TARGET_VOL * size / vol, MAX_WEIGHT)
+        target = equity * weight / (c[-1] * value)
+        if units:
+            off = abs(units - target)
+            if off <= DRIFT * target or off < (steps or {}).get(name, 0):
+                continue
+            plan.resize.append(name)
+        plan.open.append(Open(name, target, c[-1] * (1 - STOP)))
     return plan
 
 
@@ -196,10 +171,6 @@ class Oanda:
         return self.filled(await self.call("PUT", f"{self.acc}/trades/{trade_id}/close",
                                            body={"units": "ALL"}))
 
-    async def move_stop(self, trade_id, stop):
-        await self.call("PUT", f"{self.acc}/trades/{trade_id}/orders",
-                        body={"stopLoss": {"price": stop, "timeInForce": "GTC"}})
-
     @staticmethod
     def filled(d):
         if "orderFillTransaction" not in d:
@@ -212,7 +183,7 @@ def fmt(x, digits):
 
 
 def fmt_units(units, precision):
-    """Round down, so the trade never risks more than planned."""
+    """Round down, so a trade is never bigger than planned."""
     k = 10 ** precision
     return fmt(math.floor(units * k + 1e-9) / k, precision)
 
@@ -226,10 +197,10 @@ NY = ZoneInfo("America/New_York")
 class Agent:
     """db needs get_json/set_json; notify is an async function(text)."""
 
-    def __init__(self, broker, db, notify, limits=None, instruments=None, max_drawdown=0.15):
+    def __init__(self, broker, db, notify, instruments=None, size=1.0, max_drawdown=0.15):
         self.broker, self.db, self.notify = broker, db, notify
-        self.limits = limits or Limits()
         self.wanted = instruments or DEFAULT_INSTRUMENTS
+        self.size = size
         self.max_drawdown = max_drawdown
         self.key = f"forex:{broker.acc}"
         self.lock = asyncio.Lock()     # a /fxcloseall must not overlap the daily trading
@@ -239,18 +210,14 @@ class Agent:
         token, account = os.environ.get("OANDA_TOKEN"), os.environ.get("OANDA_ACCOUNT")
         if not token or not account:
             return None
-        risk = float(os.environ.get("FX_RISK_PERCENT", "0.5")) / 100
-        slots = int(os.environ.get("FX_MAX_TRADES", "10"))
+        size = float(os.environ.get("FX_SIZE", "1"))
         drawdown = float(os.environ.get("FX_MAX_DRAWDOWN_PERCENT", "15")) / 100
-        if not 0 < risk <= 0.02:
-            raise ValueError("FX_RISK_PERCENT must be above 0 and at most 2")
-        if not 1 <= slots <= 30:
-            raise ValueError("FX_MAX_TRADES must be between 1 and 30")
+        if not 0 < size <= 2:
+            raise ValueError("FX_SIZE must be above 0 and at most 2")
         if not 0 < drawdown <= 0.5:
             raise ValueError("FX_MAX_DRAWDOWN_PERCENT must be above 0 and at most 50")
         names = [x.strip().upper() for x in os.environ.get("FX_INSTRUMENTS", "").split(",") if x.strip()]
-        return cls(Oanda(http, token, account), db, notify,
-                   Limits(risk=risk, max_trades=slots), names, drawdown)
+        return cls(Oanda(http, token, account), db, notify, names, size, drawdown)
 
     def state(self):
         return self.db.get_json(self.key) or {}
@@ -273,7 +240,7 @@ class Agent:
             mine, _ = await self.broker.trades()
             self.save(paused=True, tripped=True)
             if first:
-                await self.notify(f"🛑 Forex safety stop: the account is {1 - nav / peak:.1%} below its high. "
+                await self.notify(f"🛑 Trading safety stop: the account is {1 - nav / peak:.1%} below its high. "
                                   "Closing all of the agent's trades and pausing. /fxresume starts it again.")
             if mine:
                 closed, text = await self.close_all()
@@ -312,64 +279,73 @@ class Agent:
             return
         prices, value = await self.broker.pricing(names)
         mine, others = await self.broker.trades()
-        by_name = {t["instrument"]: t for t in mine}
-        positions = {}
-        for n, t in by_name.items():
-            side = 1 if float(t["currentUnits"]) > 0 else -1
-            stop = t.get("stopLossOrder", {}).get("price")
-            # A missing stop counts as infinitely far, so a new one gets set.
-            positions[n] = Position(side, float(stop) if stop else -side * math.inf)
+        by_name = {}
+        for t in mine:
+            by_name.setdefault(t["instrument"], []).append(t)
+        units = {n: sum(float(t["currentUnits"]) for t in ts) for n, ts in by_name.items()}
+        # Gone without the agent closing it: the stop loss was hit (or a person closed it).
+        blocked = set(st.get("blocked", [])) | (set(st.get("held", [])) - set(units))
+        for t in others:                            # leave markets with a manual trade alone
+            closes.pop(t["instrument"], None)
+        steps = {n: 10.0 ** -specs[n]["tradeUnitsPrecision"] for n in names}
+        plan = make_plan(closes, units, blocked, equity, value, shares(self.wanted), self.size, steps)
 
-        blocked = {**st.get("blocked", {}),
-                   **{n: s for n, s in st.get("held", {}).items() if n not in positions}}
-        tradeable = {n for n, p in prices.items() if p.get("tradeable")}
-        skip = {t["instrument"] for t in others} | (set(names) - tradeable)
-        plan = make_plan(closes, positions, blocked, equity, value, self.limits, skip)
+        # Whatever cannot be done now (market closed, wide spread, error) is retried at the
+        # next step; the day is finished once everything went through.
+        lines, waiting, held = [], False, set(units)
+        told = st.get("told", {})
+        told = set(told.get("names", [])) if told.get("day") == day else set()
 
-        lines, retry = [], False
-        held = {n: p.side for n, p in positions.items()}
-        for n in plan.close:
+        def problem(name, text):
+            nonlocal waiting
+            waiting = True
+            log.warning("%s: %s", name, text)
+            if name not in told:
+                told.add(name)
+                lines.append(f"Could not trade {name}, will retry: {text}")
+
+        def remember():
+            self.save(held=sorted(held), blocked=sorted(plan.blocked))
+
+        remember()
+        for n in plan.close + plan.resize:
+            if not prices[n].get("tradeable"):
+                waiting = True
+                continue
             try:
-                fill = await self.broker.close(by_name[n]["id"])
-                held.pop(n)
-                lines.append(f"⚪ Closed {n}: {float(fill['pl']):+.2f}")
+                pl = 0.0
+                for t in by_name[n]:
+                    pl += float((await self.broker.close(t["id"]))["pl"])
+                held.discard(n)
+                remember()
+                lines.append(f"⚪ {'Closed' if n in plan.close else 'Resizing'} {n}: {pl:+.2f}")
             except BrokerError as e:
-                retry = True
-                log.warning("close %s: %s", n, e)
-        for n, stop in plan.stops.items():
-            try:
-                await self.broker.move_stop(by_name[n]["id"], fmt(stop, specs[n]["displayPrecision"]))
-            except BrokerError as e:
-                retry = True
-                log.warning("stop %s: %s", n, e)
-        # New trades only once every exit went through, so the limits always hold.
-        for o in [] if retry else plan.open:
-            spec, p = specs[o.instrument], prices[o.instrument]
+                problem(n, e)
+        for o in plan.open:
+            n, p = o.instrument, prices[o.instrument]
+            if n in held or not p.get("tradeable"):
+                waiting = True
+                continue
             bid, ask = float(p["bids"][0]["price"]), float(p["asks"][0]["price"])
-            dist = abs(closes[o.instrument][-1] - o.stop)
-            entry = ask if o.side > 0 else bid
-            if ask - bid > dist * 0.1 or abs(entry - closes[o.instrument][-1]) > dist * 0.5:
-                lines.append(f"Skipped {o.instrument}: spread too wide or price moved too far")
+            if ask - bid > ask * 0.003 or abs(ask / closes[n][-1] - 1) > 0.05:
+                waiting = True
+                log.info("%s: spread too wide or price moved too far, waiting", n)
                 continue
-            units = fmt_units(o.units, spec["tradeUnitsPrecision"])
-            if float(units) < float(spec["minimumTradeSize"]):
-                log.info("skipped %s: account too small for this pair", o.instrument)
+            amount = fmt_units(o.units, specs[n]["tradeUnitsPrecision"])
+            if float(amount) < float(specs[n]["minimumTradeSize"]):
+                log.info("%s: account too small for this market", n)
                 continue
-            # Measured from the actual entry, so the money at risk is as planned.
-            stop = fmt(entry - o.side * dist, spec["displayPrecision"])
-            # Remembered before sending: if the reply is lost, the pair is not bought twice.
-            held[o.instrument] = o.side
-            self.save(held=held, blocked=plan.blocked)
+            stop = fmt(ask * (1 - STOP), specs[n]["displayPrecision"])
             try:
-                fill = await self.broker.open(o.instrument, units if o.side > 0 else "-" + units, stop)
-                lines.append(f"{'🟢 Buy' if o.side > 0 else '🔴 Sell'} {o.instrument} {units} "
-                             f"at {fill['price']}, stop {stop}")
+                fill = await self.broker.open(n, amount, stop)
+                held.add(n)
+                remember()
+                lines.append(f"🟢 Bought {n}: {amount} at {fill['price']}, emergency stop {stop}")
             except BrokerError as e:
-                held.pop(o.instrument)
-                lines.append(f"Could not open {o.instrument}: {e}")
-        self.save(held=held, blocked=plan.blocked, **({} if retry else {"day": day}))
+                problem(n, e)
+        self.save(told={"day": day, "names": sorted(told)}, **({} if waiting else {"day": day}))
         if lines:
-            await self.notify(f"Forex agent (DEMO)\n\n" + "\n".join(lines)
+            await self.notify("Trading agent (DEMO)\n\n" + "\n".join(lines)
                               + f"\n\nAccount value: {equity:,.2f}")
 
     async def close_all(self):
@@ -378,6 +354,8 @@ class Agent:
         for t in mine:
             try:
                 await self.broker.close(t["id"])
+                # Closed on purpose, so it must not look like a stop-out later.
+                self.save(held=[n for n in self.state().get("held", []) if n != t["instrument"]])
             except BrokerError as e:
                 failed.append(f"{t['instrument']}: {e}")
         text = f"Closed {len(mine) - len(failed)} of {len(mine)} trades."
@@ -393,21 +371,23 @@ class Agent:
     async def _command(self, cmd):
         if cmd == "/fxpause":
             self.save(paused=True)
-            return "Forex agent paused. Open trades keep their stop losses. /fxresume to continue."
+            return "Trading agent paused. Open trades keep their stop losses. /fxresume to continue."
         if cmd == "/fxcloseall":
             self.save(paused=True)
             _, text = await self.close_all()
-            return text + "\nForex agent paused. /fxresume to continue."
+            return text + "\nTrading agent paused. /fxresume to continue."
         if cmd == "/fxresume":
             nav = float((await self.broker.summary())["NAV"])
-            self.save(paused=False, tripped=False, peak=nav)
-            return f"Forex agent running (DEMO). The safety stop now counts from {nav:,.2f}."
+            self.save(paused=False, tripped=False, peak=nav, day=None)
+            return f"Trading agent running (DEMO). The safety stop now counts from {nav:,.2f}."
         acc = await self.broker.summary()
         mine, _ = await self.broker.trades()
+        offered = set(self.wanted) & set(await self.broker.instruments())
         st = self.state()
-        lines = [f"Forex agent: DEMO, {'PAUSED' if st.get('paused') else 'running'}",
+        lines = [f"Trading agent: DEMO, {'PAUSED' if st.get('paused') else 'running'}",
                  f"Account value: {float(acc['NAV']):,.2f} {acc['currency']}",
-                 f"Open trades: {len(mine)} of {self.limits.max_trades}"]
+                 f"Open trades: {len(mine)}",
+                 f"Markets offered by your account: {len(offered)} of {len(self.wanted)}"]
         for t in mine:
             side = "Buy" if float(t["currentUnits"]) > 0 else "Sell"
             lines.append(f"{side} {t['instrument']}: {float(t['unrealizedPL']):+.2f}, "

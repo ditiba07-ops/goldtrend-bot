@@ -80,52 +80,55 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 - **Renewals:** reminder 3 days before the end; on expiry the member is removed from the channel. `/renew` buys more time, added on top.
 - **Prices:** change `PLANS` (format `key:label:price_usd:days`, comma-separated), e.g. `monthly:1 month:29:30,quarterly:3 months:79:90`.
 
-## Forex agent (demo account only)
+## Trading agent (demo account only)
 
-An automatic trader inside the same bot. It trades up to 10 positions at once across 28 currency pairs plus gold
-and silver, on an **OANDA practice account** (play money). It cannot trade real money.
+An automatic trader inside the same bot, on an **OANDA practice account** (play money). It cannot trade real money.
+It buys gold and nine stock indices (S&P 500, Nasdaq 100, Germany, UK, France, Euro 50, Japan, Hong Kong, Australia),
+each only while its price is above that of a year earlier. It holds for months, so most days nothing happens.
 
-**Why demo only: the rules did not make money when tested.** On Federal Reserve daily rates from 1999 to 2026,
-28 currency pairs, with trading costs:
+**Test results**, daily prices, after spread, interest and a 2.5% yearly broker fee (not real trading):
 
-| Period | Per year | Worst drop |
-|---|---|---|
-| 1999-2008 | +0.6% | 17.1% |
-| 2009-2018 | -1.1% | 15.4% |
-| 2019-2026 | -0.9% | 18.0% |
-| **All years** | **-0.4%** ($10,000 became $8,953) | **24.5%** |
+| | Oct 2001 - Dec 2026 | 2001-07 | 2008-12 | 2013-19 | 2020-26 |
+|---|---|---|---|---|---|
+| **Agent, per year** | **+2.9%** ($10,000 became $20,661) | +7.3% | +0.2% | +0.4% | +3.4% |
+| Agent, worst drop | 13% | 11% | 9% | 11% | 13% |
+| Holding all of it all the time, per year | +4.0% | +7.3% | +1.5% | +1.5% | +5.3% |
+| Holding, worst drop | 15% | 11% | 14% | 11% | 15% |
 
-16 versions (trend following and its opposite) were compared. None made money both before and after 2013; this one was
-the best on the years before 2013. The test leaves out interest differences between currencies, stops hit inside the
-day, and gold/silver.
+- It lost money in 8 of the 25 full years. The worst was 2018 (-7.1%), the best 2025 (+20.6%).
+- The profit comes from owning gold and shares while they rose, not from clever timing: just holding did better.
+- Gold and US shares were picked knowing they did well. The future can be worse.
+- **Currencies were dropped because they did not make money.** Trend following (and its opposite) in 28 pairs lost in
+  all 16 versions tried on 1999-2012 data. Interest-rate, value and momentum strategies came out between -5% and +3%
+  a year, and none was reliable (`forex_research.py`).
 
 **Setup**
 
-1. Open a free demo (practice) account at **oanda.com**. Check that OANDA offers accounts with API access in your country.
+1. Open a free demo (practice) account at **oanda.com**. Check that OANDA offers accounts with API access **and index and
+   gold CFDs** in your country (US accounts do not have them).
 2. On the OANDA site, create an **API token** for the practice account and copy the v20 **account number** (like `101-004-1234567-001`).
 3. On Railway → Variables, add `OANDA_TOKEN` and `OANDA_ACCOUNT`, then redeploy. Without them the agent is off.
-4. Send `/fx` to your Telegram bot.
+4. Send `/fx` to your Telegram bot. It also shows how many of the markets your account offers.
 
 | Admin command | What it does |
 |---|---|
 | `/fx` | Account value and open trades |
-| `/fxpause` | No new decisions; open trades keep their stop losses |
+| `/fxpause` | No new decisions; open trades keep their emergency stops |
 | `/fxcloseall` | Close all of the agent's trades and pause |
 | `/fxresume` | Start again |
 
 | Optional variable | Default | Meaning |
 |---|---|---|
-| `FX_MAX_TRADES` | `10` | Trades open at once (at most 30) |
-| `FX_RISK_PERCENT` | `0.5` | Share of the account lost if a trade's first stop is hit (at most 2) |
-| `FX_MAX_DRAWDOWN_PERCENT` | `15` | Closes everything and pauses after this drop from the high |
-| `FX_INSTRUMENTS` | all | Only trade these, e.g. `EUR_USD,GBP_JPY,XAU_USD` |
+| `FX_SIZE` | `1` | Size of all positions, at most 2. In the test, 2 gave +5.7% a year with a 25% worst drop |
+| `FX_MAX_DRAWDOWN_PERCENT` | `15` | Closes everything and pauses after this drop from the high (not part of the test) |
+| `FX_INSTRUMENTS` | the ten above | Only trade these, e.g. `XAU_USD,SPX500_USD` |
 
-It decides once a day, after 19:00 New York time. At most 3 trades bet the same way on one currency. Taking money out of
-the account looks like a loss to the safety stop: send `/fxresume` afterwards. Trades you open yourself are left alone.
-A small account cannot trade gold at this
-risk level (the smallest order is too big), so the agent skips it. Price jumps can fill a stop at a worse price than planned.
+It decides once a day, after 19:00 New York time. Taking money out of the account looks like a loss to the safety stop:
+send `/fxresume` afterwards. Markets where you opened a trade yourself are left alone. If you close one of the agent's
+trades by hand, it waits until that market's trend has turned down and up again. A small account cannot buy every market.
+Price jumps can fill a stop at a worse price than planned.
 
-Repeat the test: see the top of `forex_backtest.py`.
+Repeat the tests: see the top of `forex_backtest.py` and `forex_research.py`.
 
 ## Before charging people
 
