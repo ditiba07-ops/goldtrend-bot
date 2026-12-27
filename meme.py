@@ -72,8 +72,9 @@ def climb(c, now):
     return basic(c, now) and 10 <= c["h24"] <= 100 and c["h6"] > 0 and c["h1"] > 0
 
 
-def crash(c, now):
-    return basic(c, now) and c["day"] >= 500_000 and -60 <= c["m5"] <= -20
+def dip(c, now):
+    """Up on the day, but fell at least 10% in the last 15 minutes."""
+    return basic(c, now) and c["h24"] > 20 and -60 <= c.get("m15", 0) < -10
 
 
 def luck(c, now):
@@ -82,9 +83,9 @@ def luck(c, now):
 
 # account: (when to buy, take profit, stop loss, sell this far below the best price); shares of the stake
 RULES = {"rising": (rising, None, 0.15, 0.20), "big": (big, 0.10, 0.10, None), "climb": (climb, None, 0.15, 0.20),
-         "crash": (crash, 0.10, 0.20, None), "luck": (luck, None, 0.15, 0.20)}
+         "dip": (dip, 0.30, 0.15, None), "luck": (luck, None, 0.15, 0.20)}
 TEXT = {"rising": "coins going up fast", "big": "rising coins with big pools", "climb": "slow steady climbers",
-        "crash": "sudden 20% crashes, for the bounce", "luck": "random safe coins, for comparison"}
+        "dip": "sudden dips in coins that are up on the day", "luck": "random safe coins, for comparison"}
 
 
 def safe(d):
@@ -173,6 +174,7 @@ class MemeBot:
         self.turn = self.checked = self.refused = 0
         self.verdicts = {}                  # coin address -> (time, safe)
         self.next_quote = 0.0
+        self.past = {}                      # coin address -> [(time, pool address, price)] of the last 20 minutes
         st = self.db.get_json(self.KEY) or {}
         self.accounts = {n: Account(st.get(n)) for n in RULES}
         self.reported = st.get("reported")
@@ -248,6 +250,16 @@ class MemeBot:
                 self.watch[key] = now           # still alive: keep watching
         return out
 
+    def remember(self, coins, now):
+        """Sets coin["m15"]: percent change over 15 minutes, which DexScreener does not give."""
+        self.past = {k: v for k, v in self.past.items() if now - v[-1][0] < 1200}
+        for key, c in coins.items():
+            rows = [x for x in self.past.get(key, []) if now - x[0] <= 1200 and x[1] == c["pair"]]
+            before = [x for x in rows if now - x[0] >= 840]
+            if before:
+                c["m15"] = (c["price"] / before[-1][2] - 1) * 100
+            self.past[key] = rows + [(now, c["pair"], c["price"])]
+
     async def scam_check(self, keys, now):
         """The coins of `keys` that RugCheck calls safe. No answer = not safe, asked again later."""
         self.verdicts = {k: v for k, v in self.verdicts.items() if now - v[0] < (3600 if v[1] else 900)}
@@ -294,6 +306,7 @@ class MemeBot:
             await self.discover(now)
         coins = await self.prices(now)
         self.checked = len(coins)
+        self.remember(coins, now)
         for a in accounts.values():
             a.d["since"] = a.d["since"] or now
         if coins:                               # nothing at all = the site is down, not the coins

@@ -4,7 +4,7 @@ import asyncio
 import pytest
 
 import meme
-from meme import GONE, NETWORK, REST, RULES, SLOTS, SOL, STAKE, START, USDC, Account, MemeBot, big, climb, coin, crash, rising, safe
+from meme import GONE, NETWORK, REST, RULES, SLOTS, SOL, STAKE, START, USDC, Account, MemeBot, big, climb, coin, dip, rising, safe
 
 T = 1_800_000_000
 
@@ -34,7 +34,15 @@ def test_filters(bad):
 def test_other_strategies():
     assert big(c(), T) and not big(c(pool=1e5), T)
     assert climb(c(), T) and not climb(c(h24=500), T)
-    assert crash(c(m5=-25), T) and not crash(c(m5=-90), T) and not crash(c(), T)
+    assert dip(c(h24=50, m15=-12), T) and not dip(c(h24=5, m15=-12), T) and not dip(c(h24=50), T)
+
+
+def test_fifteen_minute_change():
+    b = make(DB(), [], {})
+    for minute, price, pair, expected in ((0, 1.0, "p", None), (10, 0.9, "p", None), (15, 0.8, "p", -20), (16, 9, "q", None)):
+        x = c(price=price, pair=pair)
+        b.remember(see(x), T + minute * 60)
+        assert x.get("m15") == (expected and pytest.approx(expected))
 
 
 def test_take_profit_and_stop():

@@ -144,7 +144,7 @@ Five accounts of $100 are compared. Each trade is $10, with at most 10 coins ope
 | RISING | coins up 5-30% in an hour on growing volume | 20% below the best price | -15% |
 | BIG | rising coins with at least $300,000 in the pool | +10% | -10% |
 | CLIMB | coins climbing steadily for a day | 20% below the best price | -15% |
-| CRASH | busy coins that fell 20% in 5 minutes | +10% | -20% |
+| DIP | coins up 20% on the day that just fell 10% in 15 minutes | +30% | -15% |
 | LUCK | safe coins at random | 20% below the best price | -15% |
 
 LUCK is the comparison: a strategy that does not beat it has found nothing. The report says "Not proven" until an account
