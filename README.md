@@ -29,7 +29,7 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 ## 4. Put the code on GitHub (browser, 5 min)
 
 1. Sign up at **github.com** → **+** → New repository → name `goldtrend-bot` → **Private** → Create.
-2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
+2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `meme.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
    (Unzip `goldtrend-bot.zip` first in your phone's Files app.)
 3. Commit changes.
 
@@ -129,6 +129,31 @@ trades by hand, it waits until that market's trend has turned down and up again.
 Price jumps can fill a stop at a worse price than planned.
 
 Repeat the tests: see the top of `forex_backtest.py` and `forex_research.py`.
+
+## Meme coin bot (pretend money only)
+
+Buys and sells up to 20 meme coins with **pretend money** on real live Binance prices. It cannot place real orders.
+Two accounts of $10,000 run side by side:
+
+- **FAST:** every minute it sells whatever is $5 up (or $50 down) and buys different coins, the biggest fallers.
+- **SLOW:** buys a coin at a 14-day high and sells it at a 7-day low.
+
+**Both lost money in the test**, run with the bot's own code on Binance prices, after fees and spread:
+
+| | Period | Result on $10,000 | Per day | Sales won |
+|---|---|---|---|---|
+| FAST | 28 Sep - 28 Oct 2026 | -$1,958 | -$65 | 84% |
+| FAST | 28 Oct - 27 Nov 2026 | -$3,396 | -$113 | 80% |
+| FAST | 27 Nov - 27 Dec 2026 | -$1,806 | -$60 | 85% |
+| SLOW | Jan - Dec 2025 | -$2,530 | -$7 | 26% |
+| SLOW | Dec 2025 - Dec 2026 | -$1,824 | -$5 | 30% |
+
+Do not use these rules with real money, and do not sell them as signals.
+
+**Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. FAST starts after about 15 minutes. You get a report
+every evening. Admin commands: `/meme` (result now, open losses included) and `/memereset` (start again at $10,000).
+
+Repeat the test: see the top of `meme_backtest.py`.
 
 ## Before charging people
 

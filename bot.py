@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from aiohttp import ClientSession, ClientTimeout, web
 
 import forex
+import meme
 
 log = logging.getLogger("goldtrend")
 TIERS = ("basic", "vip")
@@ -393,6 +394,7 @@ def verify_ipn(body: bytes, signature: str, secret: str) -> bool:
 class Bot:
     def __init__(self, cfg: Config, db: DB):
         self.fx = None      # forex agent, set in main() when configured
+        self.meme = None    # pretend-money meme coin bot, same
         self.cfg, self.db = cfg, db
         self.api = f"https://api.telegram.org/bot{cfg.token}"
         self.http: ClientSession | None = None
@@ -625,6 +627,9 @@ class Bot:
                 log.exception("forex command failed")
                 text = f"{cmd} did not finish ({type(e).__name__}: {e}). Check your trades in the OANDA app."
             await self.send_plain(uid, text)
+        elif cmd in ("/meme", "/memereset"):
+            await self.send_plain(uid, self.meme.command(cmd) if self.meme else
+                                  "The meme coin bot is off. Add MEME_BOT with the value 1.")
 
     async def send_plain(self, chat_id, text):
         """No Markdown: names like EUR_USD would break it."""
@@ -874,6 +879,9 @@ async def main():
         await bot.fx_notify(f"Trading agent not started: {e}")
     if bot.fx:
         jobs.append(bot.fx_loop())
+    if env("MEME_BOT") == "1":
+        bot.meme = meme.MemeBot(bot.http, bot.db, bot.fx_notify)
+        jobs.append(bot.meme.loop())
     await asyncio.gather(*jobs)
 
 
