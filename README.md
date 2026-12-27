@@ -132,28 +132,23 @@ Repeat the tests: see the top of `forex_backtest.py` and `forex_research.py`.
 
 ## Meme coin bot (pretend money only)
 
-Buys and sells up to 20 meme coins with **pretend money** on real live Binance prices. It cannot place real orders.
-Two accounts of $10,000 run side by side:
+Finds meme coins of any age on DexScreener and GeckoTerminal (Solana, Base, BSC) and trades their live prices with
+**pretend money**. It has no wallet and cannot place real orders. It buys $100 of a coin, up to 100 coins at once, when
+the pool holds at least $20,000, people are both buying and selling, the coin is at least 15 minutes old and the price
+is rising. Three accounts of $10,000 buy by the same rules and sell differently:
 
-- **FAST:** every minute it sells whatever is $5 up (or $50 down) and buys different coins, the biggest fallers.
-- **SLOW:** buys a coin at a 14-day high and sells it at a 7-day low.
+| Account | Takes profit | Cuts the loss |
+|---|---|---|
+| QUICK | +$5 | -$5 |
+| PATIENT | +$5 | -$10 |
+| RUNNER | 15% below the best price | -$10 |
 
-**Both lost money in the test**, run with the bot's own code on Binance prices, after fees and spread:
+Costs are an estimate: 1% each way plus price impact, so a trade starts about $3 down. Real trading can be worse.
+**It has not been shown to make money.** An earlier version on Binance coins lost $1,800 to $3,400 a month on $10,000 in
+the backtest. Do not use these rules with real money or sell them as signals.
 
-| | Period | Result on $10,000 | Per day | Sales won |
-|---|---|---|---|---|
-| FAST | 28 Sep - 28 Oct 2026 | -$1,958 | -$65 | 84% |
-| FAST | 28 Oct - 27 Nov 2026 | -$3,396 | -$113 | 80% |
-| FAST | 27 Nov - 27 Dec 2026 | -$1,806 | -$60 | 85% |
-| SLOW | Jan - Dec 2025 | -$2,530 | -$7 | 26% |
-| SLOW | Dec 2025 - Dec 2026 | -$1,824 | -$5 | 30% |
-
-Do not use these rules with real money, and do not sell them as signals.
-
-**Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. FAST starts after about 15 minutes. You get a report
-every evening. Admin commands: `/meme` (result now, open losses included) and `/memereset` (start again at $10,000).
-
-Repeat the test: see the top of `meme_backtest.py`.
+**Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. You get a report every evening. Admin commands:
+`/meme` (result now, open losses included) and `/memereset` (start again at $10,000).
 
 ## Before charging people
 

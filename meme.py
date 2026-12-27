@@ -1,174 +1,226 @@
 """
-Meme coin bot with PRETEND MONEY. Real live Binance prices, no real orders: this file
-contains no way to place one. Runs inside bot.py when MEME_BOT=1. See README.md.
+Meme coin bot with PRETEND MONEY. Finds coins of any age on DexScreener and GeckoTerminal
+(Solana, Base, BSC) and trades their real live prices. No real orders: this file contains
+no wallet and no way to place one. Runs inside bot.py when MEME_BOT=1. See README.md.
 
-Two accounts of $10,000 run side by side so they can be compared fairly:
-  FAST  20 slots of $500. Every minute: sell anything that is $5 up (or $50 down) after
-        costs, then buy different coins, the biggest fallers of the last 15 minutes.
-  SLOW  20 slots of $500. Every hour: buy a coin at a new 14-day high, and sell it at a
-        new 7-day low. Winners are left to run.
+Every half minute each coin it knows is checked. It buys $100 of a coin (up to 100 coins) if
+the pool is big enough, people are both buying and selling, and the price is rising.
+Three accounts of $10,000 buy by the same rules but sell differently (see RULES).
 """
 import asyncio
-import json
 import logging
 import time
-from collections import deque
 from datetime import datetime, timezone
 
 log = logging.getLogger("meme")
 
-API = "https://data-api.binance.vision/api/v3"
-COINS = ("DOGE SHIB PEPE WIF BONK FLOKI BOME MEME NEIRO TURBO DOGS ACT PENGU TRUMP CATI PEOPLE 1000SATS 1000CAT "
-         "1MBABYDOGE 1000CHEEMS MUBARAK BROCCOLI714 TST BANANAS31 HMSTR LUNC PUMP TUT GIGGLE NOT ORDI").split()
-START, SLOTS, STAKE = 10_000.0, 20, 500.0
-FEE = 0.001                 # Binance fee, each way
-SLIP = 0.0005               # orders move the price a little: these coins have thin order books
-TAKE, STOP = 5.0, 50.0      # dollars per trade, after costs
-LOOK = 15                   # minutes
-REST = 8                    # a coin sold by FAST waits until this many others were sold
-HIGH, LOW = 336, 168        # hours
+DEX, GECKO = "https://api.dexscreener.com", "https://api.geckoterminal.com/api/v2"
+CHAINS = {"solana": "solana", "base": "base", "bsc": "bsc"}         # DexScreener name: GeckoTerminal name
+SEARCHES = ("pump", "dog", "cat", "pepe", "inu", "trump", "ai", "elon", "frog", "moon", "baby", "bonk")
+NOT_MEMES = {"SOL", "WSOL", "USDC", "USDT", "WETH", "ETH", "WBTC", "CBBTC", "BTCB", "WBNB", "BNB", "USD1", "DAI",
+             "JITOSOL", "MSOL", "JUPSOL", "CBETH", "WSTETH", "USDS", "PYUSD", "EURC", "FDUSD", "USDE", "JLP"}
+START, SLOTS, STAKE = 10_000.0, 100, 100.0
+FEE = 0.01                  # pool fee + network fee, each way (an estimate; price impact comes on top)
+MAX_WATCH = 1500
+REST = 3600                 # seconds before the same coin may be bought again
+GONE = 1800                 # a coin without any price for this long counts as worthless
+# account: (take profit $, stop loss $, sell when this share below its best price)
+RULES = {"quick": (5, 5, None), "patient": (5, 10, None), "runner": (None, 10, 0.15)}
+
+
+# ---------------------------------------------------------------------------
+# Rules (no network)
+# ---------------------------------------------------------------------------
+def coin(pair):
+    """The parts of a DexScreener pair that are used, or None if it cannot be traded."""
+    try:
+        t = pair.get("txns", {}).get("m5", {})
+        c = {"id": f"{pair['chainId']}:{pair['baseToken']['address']}", "pair": pair["pairAddress"],
+             "name": pair["baseToken"]["symbol"][:15], "price": float(pair["priceUsd"]),
+             "pool": float(pair["liquidity"]["usd"]), "born": pair.get("pairCreatedAt", 0) / 1000,
+             "m5": pair.get("priceChange", {}).get("m5", 0), "h1": pair.get("priceChange", {}).get("h1", 0),
+             "volume": pair.get("volume", {}).get("h1", 0), "buys": t.get("buys", 0), "sells": t.get("sells", 0)}
+    except (KeyError, TypeError, ValueError):
+        return None
+    return c if c["price"] > 0 and c["pool"] > 0 else None
+
+
+def good(c, now):
+    return (c["name"].upper() not in NOT_MEMES
+            and c["pool"] >= 20_000 and c["volume"] >= 5_000        # enough money to get out again
+            and now - c["born"] >= 900                              # the first minutes are mostly scams
+            and c["sells"] >= 3 and c["buys"] + c["sells"] >= 10    # nobody selling = maybe nobody can
+            and c["buys"] >= 1.2 * c["sells"]
+            and 1 <= c["m5"] <= 30 and c["h1"] > 0)
+
+
+def units_for(usd, c):
+    """Coins received for usd. Buying moves the price: half the pool is on the other side."""
+    usd *= 1 - FEE
+    return usd / c["price"] * (c["pool"] / 2) / (c["pool"] / 2 + usd)
+
+
+def cash_for(units, price, pool):
+    v = units * price
+    return v * (pool / 2) / (pool / 2 + v) * (1 - FEE) if v else 0.0
 
 
 class Account:
     """Pretend money. `d` is plain data so it can be stored as JSON."""
 
     def __init__(self, d=None):
-        self.d = d or {"cash": START, "pos": {}, "sold": [], "wins": 0, "losses": 0, "won": 0.0, "lost": 0.0,
-                       "costs": 0.0, "log": [], "since": None}
-
-    def buy(self, coin, ask, now):
-        d = self.d
-        if coin in d["pos"] or len(d["pos"]) >= SLOTS or d["cash"] < STAKE:
-            return False
-        price = ask * (1 + SLIP)
-        d["cash"] -= STAKE
-        d["costs"] += STAKE * FEE
-        d["pos"][coin] = {"units": STAKE * (1 - FEE) / price, "at": now, "bid": ask}
-        return True
+        self.d = d or {"cash": START, "pos": {}, "sold": {}, "wins": 0, "losses": 0, "won": 0.0, "lost": 0.0,
+                       "log": [], "since": None}
 
     @staticmethod
-    def worth(p, bid):
-        return p["units"] * bid * (1 - SLIP) * (1 - FEE)
+    def worth(p):
+        return cash_for(p["units"], p["price"], p["pool"])
 
-    def sell(self, coin, bid, now):
+    def buy(self, c, now):
         d = self.d
-        p = d["pos"].pop(coin)
-        got = self.worth(p, bid)
+        if (c["id"] in d["pos"] or len(d["pos"]) >= SLOTS or d["cash"] < STAKE
+                or now - d["sold"].get(c["id"], 0) < REST):
+            return
+        d["cash"] -= STAKE
+        d["pos"][c["id"]] = {"name": c["name"], "pair": c["pair"], "units": units_for(STAKE, c), "price": c["price"],
+                             "pool": c["pool"], "best": c["price"], "at": now, "seen": now}
+
+    def sell(self, key, now):
+        d = self.d
+        p = d["pos"].pop(key)
+        got = self.worth(p)
         pl = got - STAKE
         d["cash"] += got
-        d["costs"] += got * FEE
         d["wins" if pl > 0 else "losses"] += 1
         d["won" if pl > 0 else "lost"] += pl
-        d["sold"] = (d["sold"] + [coin])[-REST:]
-        d["log"] = (d["log"] + [[now, coin, round(pl, 2)]])[-10:]
+        d["sold"][key] = now
+        d["log"] = (d["log"] + [[now, p["name"], round(pl, 2)]])[-10:]
 
-    def mark(self, bids):
-        """Remember the last seen price, so a coin that stops trading still has one."""
-        for coin, p in self.d["pos"].items():
-            if bids.get(coin):
-                p["bid"] = bids[coin]
+    def step(self, coins, rule, now):
+        """coins: {id: coin} seen just now. First sell, then buy the strongest."""
+        take, stop, trail = rule
+        for key, p in list(self.d["pos"].items()):
+            c = coins.get(key)
+            if c:
+                p.update(price=c["price"], pool=c["pool"], seen=now, best=max(p["best"], c["price"]))
+            elif now - p["seen"] > GONE:
+                p.update(price=0.0)
+                self.sell(key, now)
+                continue
+            else:
+                continue
+            pl = self.worth(p) - STAKE
+            if ((take and pl >= take) or pl <= -stop
+                    or (trail and p["price"] <= p["best"] * (1 - trail))):
+                self.sell(key, now)
+        for c in sorted((c for c in coins.values() if good(c, now)), key=lambda c: -c["buys"] / c["sells"]):
+            self.buy(c, now)
+        self.d["sold"] = {k: t for k, t in self.d["sold"].items() if now - t < REST}
 
     def open_profit(self):
-        return sum(self.worth(p, p["bid"]) - STAKE for p in self.d["pos"].values())
+        return sum(self.worth(p) - STAKE for p in self.d["pos"].values())
 
     def value(self):
-        return self.d["cash"] + sum(self.worth(p, p["bid"]) for p in self.d["pos"].values())
+        return self.d["cash"] + sum(self.worth(p) for p in self.d["pos"].values())
 
 
-def fast(acc, quotes, before, now):
-    """quotes: {coin: (bid, ask)}; before: {coin: bid 15 minutes ago}"""
-    for coin in list(acc.d["pos"]):
-        if coin in quotes:
-            pl = acc.worth(acc.d["pos"][coin], quotes[coin][0]) - STAKE
-            if pl >= TAKE or pl <= -STOP:
-                acc.sell(coin, quotes[coin][0], now)
-    move = {c: q[0] / before[c] - 1 for c, q in quotes.items() if before.get(c)}
-    for coin in sorted(move, key=move.get):
-        if move[coin] >= 0:
-            break
-        if coin not in acc.d["sold"]:
-            acc.buy(coin, quotes[coin][1], now)
-
-
-def slow(acc, quotes, hours, now):
-    """hours: {coin: closed hourly prices, oldest first}"""
-    for coin, h in hours.items():
-        if coin not in quotes or len(h) <= HIGH:
-            continue
-        if coin in acc.d["pos"]:
-            if h[-1] < min(h[-1 - LOW:-1]):
-                acc.sell(coin, quotes[coin][0], now)
-        elif h[-1] > max(h[-1 - HIGH:-1]):
-            acc.buy(coin, quotes[coin][1], now)
-
-
+# ---------------------------------------------------------------------------
+# Bot
+# ---------------------------------------------------------------------------
 class MemeBot:
     """db needs get_json/set_json; notify is an async function(text)."""
-    KEY = "meme"
+    KEY = "meme_dex"
 
     def __init__(self, http, db, notify):
         self.http, self.db, self.notify = http, db, notify
-        self.past = deque(maxlen=LOOK + 1)          # (minute, bids)
-        self.coins, self.listed = [], 0
-        self.hour = None
-        self.load()
-
-    def load(self):
+        self.watch = {}                     # coin id -> last time it was found or looked alive
+        self.turn = 0
+        self.checked = 0
         st = self.db.get_json(self.KEY) or {}
-        self.accounts = {n: Account(st.get(n)) for n in ("fast", "slow")}
+        self.accounts = {n: Account(st.get(n)) for n in RULES}
         self.reported = st.get("reported")
 
     def save(self):
         self.db.set_json(self.KEY, {**{n: a.d for n, a in self.accounts.items()}, "reported": self.reported})
 
-    async def get(self, path, **params):
-        async with self.http.get(f"{API}/{path}", params=params) as r:
-            r.raise_for_status()
-            return await r.json()
-
-    async def quotes(self, now):
-        if now - self.listed > 86400 or not self.coins:     # which of the coins trade today
-            rows = await self.get("ticker/bookTicker")
-            live = {r["symbol"] for r in rows if float(r["bidPrice"]) > 0}
-            self.coins, self.listed = [c for c in COINS if c + "USDT" in live], now
+    async def get(self, url, **params):
+        """None when the site fails or says to slow down: the next round tries again."""
         try:
-            rows = await self.get("ticker/bookTicker",
-                                  symbols=json.dumps([c + "USDT" for c in self.coins], separators=(",", ":")))
-        except Exception:
-            self.coins = []                                 # maybe one was removed: look again
-            raise
-        q = {r["symbol"][:-4]: (float(r["bidPrice"]), float(r["askPrice"])) for r in rows}
-        return {c: (b, a) for c, (b, a) in q.items() if b > 0 and a / b < 1.01}
+            async with self.http.get(url, params=params) as r:
+                if r.status != 200:
+                    log.info("%s: %s", url, r.status)
+                    return None
+                return await r.json()
+        except Exception as e:
+            log.info("%s: %s", url, type(e).__name__)
+            return None
 
-    async def hourly(self, now):
-        async def one(c):
-            rows = await self.get("klines", symbol=c + "USDT", interval="1h", limit=HIGH + 2)
-            return c, [float(k[4]) for k in rows if k[6] < now * 1000]
+    async def discover(self, now):
+        """Look for coins: advertised, trending, brand new, and by name (which finds old ones)."""
+        self.turn += 1
+        chain = list(CHAINS)[self.turn % len(CHAINS)]
+        net = f"{GECKO}/networks/{CHAINS[chain]}"
+        page = self.turn // len(CHAINS) % 5 + 1
+        dex = await asyncio.gather(
+            *(self.get(f"{DEX}/{p}") for p in ("token-profiles/latest/v1", "token-boosts/latest/v1",
+                                              "token-boosts/top/v1", "community-takeovers/latest/v1")),
+            self.get(f"{DEX}/latest/dex/search", q=SEARCHES[self.turn % len(SEARCHES)]))
+        gecko = await asyncio.gather(self.get(f"{net}/trending_pools", page=page, duration="1h"),
+                                     self.get(f"{net}/new_pools", page=page),
+                                     self.get(f"{net}/pools", page=page, sort="h24_volume_usd_desc"))
+        found = [(x["chainId"], x["tokenAddress"]) for rows in dex[:4] for x in rows or []]
+        found += [(x["chainId"], x["baseToken"]["address"]) for x in (dex[4] or {}).get("pairs") or []]
+        for rows in gecko:
+            for x in (rows or {}).get("data") or []:
+                found.append((chain, x["relationships"]["base_token"]["data"]["id"].split("_", 1)[1]))
+        for c, address in found:
+            if c in CHAINS:
+                self.watch[f"{c}:{address}"] = now
+
+    async def prices(self, now):
+        """{id: coin} for every coin on the watch list and every coin owned."""
+        held = {k: p["pair"] for a in self.accounts.values() for k, p in a.d["pos"].items()}
+        if len(self.watch) > MAX_WATCH:
+            self.watch = dict(sorted(self.watch.items(), key=lambda x: -x[1])[:MAX_WATCH])
+        jobs = []
+        for chain in CHAINS:
+            ids = [k.split(":", 1)[1] for k in {**held, **self.watch} if k.startswith(chain + ":")]
+            jobs += [(chain, ids[i:i + 30]) for i in range(0, len(ids), 30)]
+        gate = asyncio.Semaphore(8)
+
+        async def one(chain, ids):
+            async with gate:
+                return await self.get(f"{DEX}/tokens/v1/{chain}/{','.join(ids)}") or []
+        known = {k.lower(): k for k in {**held, **self.watch}}
         out = {}
-        for i in range(0, len(self.coins), 8):
-            out.update(await asyncio.gather(*(one(c) for c in self.coins[i:i + 8])))
+        for rows in await asyncio.gather(*(one(*j) for j in jobs)):
+            for c in filter(None, map(coin, rows)):
+                key = known.get(c["id"].lower())
+                if not key:
+                    continue
+                c["id"] = key
+                old = out.get(key)
+                # An owned coin is priced in the pool it was bought in, others in their biggest pool.
+                if key in held and old and old["pair"] == held[key]:
+                    continue
+                if not old or c["pair"] == held.get(key) or c["pool"] > old["pool"]:
+                    out[key] = c
+        for key, c in out.items():
+            if c["pool"] >= 10_000 and c["volume"] >= 1_000:
+                self.watch[key] = now           # still alive: keep watching
         return out
 
-    async def step(self, now=None):
+    async def step(self, now=None, discover=True):
         now = now or time.time()
-        quotes = await self.quotes(now)
-        bids = {c: q[0] for c, q in quotes.items()}
-        minute = int(now // 60)
-        while self.past and minute - self.past[0][0] > LOOK + 2:
-            self.past.popleft()
-        before = self.past[0][1] if self.past and minute - self.past[0][0] >= LOOK - 1 else {}
-        hour = int(now // 3600)
-        hours = await self.hourly(now) if hour != self.hour else None
-        for a in self.accounts.values():
-            a.d["since"] = a.d["since"] or now
+        if discover:
+            await self.discover(now)
+        coins = await self.prices(now)
+        self.checked = len(coins)
         # No waiting from here to save(), so a command can never see half a step.
-        fast(self.accounts["fast"], quotes, before, now)
-        if hours:
-            slow(self.accounts["slow"], quotes, hours, now)
-            self.hour = hour
-        for a in self.accounts.values():
-            a.mark(bids)
-        self.past.append((minute, bids))
+        for name, a in self.accounts.items():
+            a.d["since"] = a.d["since"] or now
+            if coins:
+                a.step(coins, RULES[name], now)
         today = datetime.fromtimestamp(now, timezone.utc)
         due = today.hour >= 19 and self.reported != today.strftime("%Y-%m-%d")
         if due:
@@ -176,21 +228,23 @@ class MemeBot:
         self.save()
         if due:
             await self.notify(self.report(now))
+        return coins
 
     def report(self, now=None):
         now = now or time.time()
-        out = ["🎮 Meme coin bot (PRETEND MONEY)"]
+        out = ["🎮 Meme coin bot (PRETEND MONEY)", f"Coins checked just now: {self.checked}"]
+        text = {"quick": "sells at +$5 or -$5", "patient": "sells at +$5 or -$10",
+                "runner": "lets winners run, sells at -$10 or 15% below the best price"}
         for name, a in self.accounts.items():
             d, total = a.d, a.value() - START
-            days = max((now - (d["since"] or now)) / 86400, 0)
+            hours = max((now - (d["since"] or now)) / 3600, 0)
             n = d["wins"] + d["losses"]
-            out += ["", f"{'✅' if total > 0 else '❌' if total < 0 else '⚪'} {name.upper()}: {total:+,.2f} $ in total",
-                    f"Account: ${a.value():,.2f} (started with ${START:,.0f}, {days:.1f} days ago)",
-                    f"Average per day: {total / days:+,.2f} $" if days >= 1 else "Average per day: after the first day",
+            out += ["", f"{'✅' if total > 0 else '❌' if total < 0 else '⚪'} {name.upper()} ({text[name]})",
+                    f"Total: {total:+,.2f} $ in {hours / 24:.1f} days"
+                    + (f", {total / hours * 24:+,.2f} $ per day" if hours >= 24 else ""),
                     f"Closed: {d['wins']} won ({d['won']:+,.2f} $), {d['losses']} lost ({d['lost']:+,.2f} $)"
                     + (f", {d['wins'] / n:.0%} won" if n else ""),
-                    f"Still open: {len(d['pos'])} coins ({a.open_profit():+,.2f} $)",
-                    f"Fees paid: {d['costs']:,.2f} $"]
+                    f"Still open: {len(d['pos'])} coins ({a.open_profit():+,.2f} $)"]
             if d["log"]:
                 out.append("Last sales: " + ", ".join(f"{c} {pl:+.2f}" for _, c, pl in d["log"][-5:]))
         return "\n".join(out)
@@ -198,16 +252,18 @@ class MemeBot:
     def command(self, cmd):
         """/meme and /memereset (admins only, checked by the bot)."""
         if cmd == "/memereset":
-            self.accounts = {n: Account() for n in self.accounts}
-            self.hour = None
+            self.accounts = {n: Account() for n in RULES}
             self.save()
-            return "Both pretend accounts start again at $10,000."
+            return "All pretend accounts start again at $10,000."
         return self.report()
 
     async def loop(self):
+        odd = False
         while True:
+            began = time.time()
+            odd = not odd
             try:
-                await self.step()
+                await self.step(discover=odd)       # new coins every minute, prices twice a minute
             except Exception:
                 log.exception("meme step failed")
-            await asyncio.sleep(60 - time.time() % 60)
+            await asyncio.sleep(max(30 - (time.time() - began), 1))
