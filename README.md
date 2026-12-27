@@ -29,7 +29,7 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 ## 4. Put the code on GitHub (browser, 5 min)
 
 1. Sign up at **github.com** → **+** → New repository → name `goldtrend-bot` → **Private** → Create.
-2. Tap **uploading an existing file**, and upload: `bot.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
+2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
    (Unzip `goldtrend-bot.zip` first in your phone's Files app.)
 3. Commit changes.
 
@@ -79,6 +79,53 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 - **Signal:** every day after 01:00 UTC the bot reads the last closed daily PAXG/USDT candle from Binance and posts HOLD (gold up over 60 days) or CASH. A flip is posted as **SIGNAL CHANGE**.
 - **Renewals:** reminder 3 days before the end; on expiry the member is removed from the channel. `/renew` buys more time, added on top.
 - **Prices:** change `PLANS` (format `key:label:price_usd:days`, comma-separated), e.g. `monthly:1 month:29:30,quarterly:3 months:79:90`.
+
+## Forex agent (demo account only)
+
+An automatic trader inside the same bot. It trades up to 10 positions at once across 28 currency pairs plus gold
+and silver, on an **OANDA practice account** (play money). It cannot trade real money.
+
+**Why demo only: the rules did not make money when tested.** On Federal Reserve daily rates from 1999 to 2026,
+28 currency pairs, with trading costs:
+
+| Period | Per year | Worst drop |
+|---|---|---|
+| 1999-2008 | +0.6% | 17.1% |
+| 2009-2018 | -1.1% | 15.4% |
+| 2019-2026 | -0.9% | 18.0% |
+| **All years** | **-0.4%** ($10,000 became $8,953) | **24.5%** |
+
+16 versions (trend following and its opposite) were compared. None made money both before and after 2013; this one was
+the best on the years before 2013. The test leaves out interest differences between currencies, stops hit inside the
+day, and gold/silver.
+
+**Setup**
+
+1. Open a free demo (practice) account at **oanda.com**. Check that OANDA offers accounts with API access in your country.
+2. On the OANDA site, create an **API token** for the practice account and copy the v20 **account number** (like `101-004-1234567-001`).
+3. On Railway → Variables, add `OANDA_TOKEN` and `OANDA_ACCOUNT`, then redeploy. Without them the agent is off.
+4. Send `/fx` to your Telegram bot.
+
+| Admin command | What it does |
+|---|---|
+| `/fx` | Account value and open trades |
+| `/fxpause` | No new decisions; open trades keep their stop losses |
+| `/fxcloseall` | Close all of the agent's trades and pause |
+| `/fxresume` | Start again |
+
+| Optional variable | Default | Meaning |
+|---|---|---|
+| `FX_MAX_TRADES` | `10` | Trades open at once (at most 30) |
+| `FX_RISK_PERCENT` | `0.5` | Share of the account lost if a trade's first stop is hit (at most 2) |
+| `FX_MAX_DRAWDOWN_PERCENT` | `15` | Closes everything and pauses after this drop from the high |
+| `FX_INSTRUMENTS` | all | Only trade these, e.g. `EUR_USD,GBP_JPY,XAU_USD` |
+
+It decides once a day, after 19:00 New York time. At most 3 trades bet the same way on one currency. Taking money out of
+the account looks like a loss to the safety stop: send `/fxresume` afterwards. Trades you open yourself are left alone.
+A small account cannot trade gold at this
+risk level (the smallest order is too big), so the agent skips it. Price jumps can fill a stop at a worse price than planned.
+
+Repeat the test: see the top of `forex_backtest.py`.
 
 ## Before charging people
 

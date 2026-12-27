@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 
 from aiohttp import ClientSession, ClientTimeout, web
 
+import forex
+
 log = logging.getLogger("goldtrend")
 TIERS = ("basic", "vip")
 
@@ -390,6 +392,7 @@ def verify_ipn(body: bytes, signature: str, secret: str) -> bool:
 # ---------------------------------------------------------------------------
 class Bot:
     def __init__(self, cfg: Config, db: DB):
+        self.fx = None      # forex agent, set in main() when configured
         self.cfg, self.db = cfg, db
         self.api = f"https://api.telegram.org/bot{cfg.token}"
         self.http: ClientSession | None = None
@@ -612,6 +615,35 @@ class Bot:
             kind = args[0] if args and args[0] in ("midday", "evening") else "evening"
             await self.vip_update(kind, force=True)
             await self.send(uid, f"VIP {kind} update posted.")
+        elif cmd in ("/fx", "/fxpause", "/fxresume", "/fxcloseall"):
+            if not self.fx:
+                await self.send(uid, "The forex agent is not set up. Add OANDA_TOKEN and OANDA_ACCOUNT.")
+                return
+            try:
+                text = await self.fx.command(cmd)
+            except Exception as e:
+                log.exception("forex command failed")
+                text = f"{cmd} did not finish ({type(e).__name__}: {e}). Check your trades in the OANDA app."
+            await self.send_plain(uid, text)
+
+    async def send_plain(self, chat_id, text):
+        """No Markdown: names like EUR_USD would break it."""
+        try:
+            await self.tg("sendMessage", chat_id=chat_id, text=text)
+        except Exception:
+            log.exception("could not send to %s", chat_id)
+
+    async def fx_notify(self, text):
+        for uid in self.cfg.admin_ids:
+            await self.send_plain(uid, text)
+
+    async def fx_loop(self):
+        while True:
+            try:
+                await self.fx.step()
+            except Exception:
+                log.exception("forex step failed")
+            await asyncio.sleep(300)
 
     async def on_callback(self, cb):
         uid = cb["from"]["id"]
@@ -834,7 +866,15 @@ async def main():
         {"command": "signal", "description": "Today's signal (members)"},
         {"command": "join", "description": "New channel invite (members)"},
     ])
-    await asyncio.gather(bot.poll(), bot.scheduler())
+    jobs = [bot.poll(), bot.scheduler()]
+    try:
+        bot.fx = forex.Agent.from_env(bot.http, bot.db, bot.fx_notify)
+    except ValueError as e:         # a bad forex setting must not stop the signal bot
+        log.error("Forex agent not started: %s", e)
+        await bot.fx_notify(f"Forex agent not started: {e}")
+    if bot.fx:
+        jobs.append(bot.fx_loop())
+    await asyncio.gather(*jobs)
 
 
 if __name__ == "__main__":
