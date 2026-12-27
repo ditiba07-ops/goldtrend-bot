@@ -134,14 +134,18 @@ Repeat the tests: see the top of `forex_backtest.py` and `forex_research.py`.
 
 Finds meme coins of any age on DexScreener and GeckoTerminal (Solana, Base, BSC) and trades their live prices with
 **pretend money**. It has no wallet and cannot place real orders. It buys $100 of a coin, up to 100 coins at once, when
-the pool holds at least $20,000, people are both buying and selling, the coin is at least 15 minutes old and the price
-is rising. Three accounts of $10,000 buy by the same rules and sell differently:
+the pool holds at least $20,000, people are both buying and selling, and the coin is at least 15 minutes old. It must
+also pass a scam check: RugCheck on Solana, GoPlus on Base and BSC. A coin they know nothing about is not bought. The
+check lowers the risk of scams but cannot remove it. Four accounts of $10,000 are compared:
 
-| Account | Takes profit | Cuts the loss |
-|---|---|---|
-| QUICK | +$5 | -$5 |
-| PATIENT | +$5 | -$10 |
-| RUNNER | 15% below the best price | -$10 |
+| Account | Buys | Takes profit | Cuts the loss |
+|---|---|---|---|
+| QUICK | rising coins | +$5 | -$5 |
+| PATIENT | rising coins | +$5 | -$10 |
+| RUNNER | rising coins | 15% below the best price | -$10 |
+| DIP | bigger coins that fell 20% in 5 minutes | +$10 | -$40 |
+
+DIP follows a YouTube video that claimed +40% in 8 days; nobody has confirmed that.
 
 Costs are an estimate: 1% each way plus price impact, so a trade starts about $3 down. Real trading can be worse.
 **It has not been shown to make money.** An earlier version on Binance coins lost $1,800 to $3,400 a month on $10,000 in

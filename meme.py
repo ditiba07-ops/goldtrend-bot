@@ -4,8 +4,9 @@ Meme coin bot with PRETEND MONEY. Finds coins of any age on DexScreener and Geck
 no wallet and no way to place one. Runs inside bot.py when MEME_BOT=1. See README.md.
 
 Every half minute each coin it knows is checked. It buys $100 of a coin (up to 100 coins) if
-the pool is big enough, people are both buying and selling, and the price is rising.
-Three accounts of $10,000 buy by the same rules but sell differently (see RULES).
+the pool is big enough, people are both buying and selling, and the coin passes a scam check
+(RugCheck for Solana, GoPlus for Base and BSC). Four accounts of $10,000 are compared: three buy
+rising coins and sell differently, DIP buys sudden crashes for the bounce (see RULES).
 """
 import asyncio
 import logging
@@ -24,8 +25,9 @@ FEE = 0.01                  # pool fee + network fee, each way (an estimate; pri
 MAX_WATCH = 1500
 REST = 3600                 # seconds before the same coin may be bought again
 GONE = 1800                 # a coin without any price for this long counts as worthless
-# account: (take profit $, stop loss $, sell when this share below its best price)
-RULES = {"quick": (5, 5, None), "patient": (5, 10, None), "runner": (None, 10, 0.15)}
+RUGCHECK, GOPLUS = "https://api.rugcheck.xyz/v1/tokens", "https://api.gopluslabs.io/api/v1/token_security"
+GOPLUS_CHAIN = {"bsc": 56, "base": 8453}
+CHECKS = 10                 # scam checks per round, so the free services do not block the bot
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +46,8 @@ def coin(pair):
              "name": pair["baseToken"]["symbol"][:15], "price": float(pair["priceUsd"]),
              "pool": float(pair["liquidity"]["usd"]), "born": pair.get("pairCreatedAt", 0) / 1000,
              "m5": pair.get("priceChange", {}).get("m5", 0), "h1": pair.get("priceChange", {}).get("h1", 0),
-             "volume": pair.get("volume", {}).get("h1", 0), "buys": t.get("buys", 0), "sells": t.get("sells", 0)}
+             "volume": pair.get("volume", {}).get("h1", 0),
+             "day": pair.get("volume", {}).get("h24", 0), "buys": t.get("buys", 0), "sells": t.get("sells", 0)}
     except (KeyError, TypeError, ValueError):
         return None
     return c if c["price"] > 0 and c["pool"] > 0 else None
@@ -57,6 +60,35 @@ def good(c, now):
             and c["sells"] >= 3 and c["buys"] + c["sells"] >= 10    # nobody selling = maybe nobody can
             and c["buys"] >= 1.2 * c["sells"]
             and 1 <= c["m5"] <= 30 and c["h1"] > 0)
+
+
+def dip(c, now):
+    """A bigger, busy coin that fell 20% in five minutes."""
+    return (c["name"].upper() not in NOT_MEMES and c["pool"] >= 70_000 and c.get("day", 0) >= 500_000
+            and now - c["born"] >= 900 and c["sells"] >= 3 and c["buys"] >= 3 and -60 <= c["m5"] <= -20)
+
+
+# account: (when to buy, take profit $, stop loss $, sell when this share below its best price)
+RULES = {"quick": (good, 5, 5, None), "patient": (good, 5, 10, None), "runner": (good, None, 10, 0.15),
+         "dip": (dip, 10, 40, None)}
+
+
+def safe_solana(d):
+    """RugCheck summary: nothing marked as danger, and most of the pool's money locked."""
+    return not any(x.get("level") == "danger" for x in d.get("risks") or []) and (d.get("lpLockedPct") or 0) >= 50
+
+
+def safe_evm(d):
+    """GoPlus answer for one coin. Anything unknown counts as unsafe."""
+    try:
+        people = [float(h["percent"]) for h in d["holders"] if not h["is_contract"]
+                  and h["address"].lower() not in ("0x000000000000000000000000000000000000dead", "0x" + "0" * 40)]
+        return (d["is_honeypot"] == "0" and d["is_open_source"] == "1" and d["is_mintable"] == "0"
+                and d["hidden_owner"] == "0" and d["transfer_pausable"] == "0"
+                and float(d["buy_tax"]) <= 0.05 and float(d["sell_tax"]) <= 0.05
+                and int(d["holder_count"]) >= 200 and max(people, default=0) <= 0.2)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def units_for(usd, c):
@@ -102,8 +134,8 @@ class Account:
         d["log"] = (d["log"] + [[now, p["name"], round(pl, 2)]])[-10:]
 
     def step(self, coins, rule, now):
-        """coins: {id: coin} seen just now. First sell, then buy the strongest."""
-        take, stop, trail = rule
+        """coins: {id: coin} seen just now. First sell, then buy the strongest safe ones."""
+        wants, take, stop, trail = rule
         for key, p in list(self.d["pos"].items()):
             c = coins.get(key)
             if c:
@@ -118,7 +150,7 @@ class Account:
             if ((take and pl >= take) or pl <= -stop
                     or (trail and p["price"] <= p["best"] * (1 - trail))):
                 self.sell(key, now)
-        for c in sorted((c for c in coins.values() if good(c, now)), key=lambda c: -c["buys"] / c["sells"]):
+        for c in sorted((c for c in coins.values() if c.get("safe") and wants(c, now)), key=lambda c: -c["buys"] / c["sells"]):
             self.buy(c, now)
         self.d["sold"] = {k: t for k, t in self.d["sold"].items() if now - t < REST}
 
@@ -141,6 +173,7 @@ class MemeBot:
         self.watch = {}                     # coin id -> last time it was found or looked alive
         self.turn = 0
         self.checked = 0
+        self.verdicts = {}                  # coin id -> (time, safe)
         st = self.db.get_json(self.KEY) or {}
         self.accounts = {n: Account(st.get(n)) for n in RULES}
         self.reported = st.get("reported")
@@ -214,12 +247,33 @@ class MemeBot:
                 self.watch[key] = now           # still alive: keep watching
         return out
 
+    async def scam_check(self, coins, now):
+        """Sets coin["safe"] for coins an account wants to buy. No answer = not safe, ask again later."""
+        self.verdicts = {k: v for k, v in self.verdicts.items() if now - v[0] < (3600 if v[1] else 900)}
+        want = [c for c in coins.values() if good(c, now) or dip(c, now)]
+
+        async def one(c):
+            chain, address = c["id"].split(":", 1)
+            if chain == "solana":
+                d = await self.get(f"{RUGCHECK}/{address}/report/summary")
+                ok = safe_solana(d) if d else None
+            else:
+                d = await self.get(f"{GOPLUS}/{GOPLUS_CHAIN[chain]}", contract_addresses=address)
+                d = {k.lower(): v for k, v in ((d or {}).get("result") or {}).items()}.get(address)
+                ok = safe_evm(d) if d else None
+            if ok is not None:
+                self.verdicts[c["id"]] = (now, ok)
+        await asyncio.gather(*(one(c) for c in [c for c in want if c["id"] not in self.verdicts][:CHECKS]))
+        for c in want:
+            c["safe"] = self.verdicts.get(c["id"], (0, None))[1]
+
     async def step(self, now=None, discover=True):
         now = now or time.time()
         if discover:
             await self.discover(now)
         coins = await self.prices(now)
         self.checked = len(coins)
+        await self.scam_check(coins, now)
         # No waiting from here to save(), so a command can never see half a step.
         for name, a in self.accounts.items():
             a.d["since"] = a.d["since"] or now
@@ -236,9 +290,12 @@ class MemeBot:
 
     def report(self, now=None):
         now = now or time.time()
-        out = ["🎮 Meme coin bot (PRETEND MONEY)", f"Coins checked just now: {self.checked}"]
+        out = ["🎮 Meme coin bot (PRETEND MONEY)", f"Coins checked just now: {self.checked}",
+               f"Scam check: {sum(v[1] for v in self.verdicts.values())} passed, "
+               f"{sum(not v[1] for v in self.verdicts.values())} refused"]
         text = {"quick": "sells at +$5 or -$5", "patient": "sells at +$5 or -$10",
-                "runner": "lets winners run, sells at -$10 or 15% below the best price"}
+                "runner": "lets winners run, sells at -$10 or 15% below the best price",
+                "dip": "buys a 20% crash, sells at +$10 or -$40"}
         for name, a in self.accounts.items():
             d, total = a.d, a.value() - START
             hours = max((now - (d["since"] or now)) / 3600, 0)

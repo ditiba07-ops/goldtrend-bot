@@ -3,14 +3,14 @@ import asyncio
 
 import pytest
 
-from meme import FEE, REST, RULES, GONE, SLOTS, STAKE, START, Account, MemeBot, coin, good
+from meme import FEE, REST, RULES, GONE, SLOTS, STAKE, START, Account, MemeBot, coin, dip, good, safe_evm, safe_solana
 
 T = 1_800_000_000
 
 
 def c(name="A", price=1.0, **kw):
     return {"id": "solana:" + name, "pair": "p" + name, "name": name, "price": price, "pool": 1e6, "born": T - 1e6,
-            "m5": 5, "h1": 5, "volume": 1e5, "buys": 30, "sells": 10, **kw}
+            "m5": 5, "h1": 5, "volume": 1e5, "buys": 30, "sells": 10, "safe": True, **kw}
 
 
 def see(*coins):
@@ -65,6 +65,35 @@ def test_rug_pull_and_vanished_coin_are_full_losses():
     assert a.d["lost"] < -195 and not a.d["pos"]
 
 
+def test_only_checked_coins_are_bought():
+    a = Account()
+    a.step(see(c(safe=False), c("B", safe=None), {k: v for k, v in c("C").items() if k != "safe"}), RULES["quick"], T)
+    assert not a.d["pos"]
+
+
+def test_scam_check():
+    assert safe_solana({"risks": [{"level": "warn"}], "lpLockedPct": 95})
+    assert not safe_solana({"risks": [{"level": "danger"}], "lpLockedPct": 95})
+    assert not safe_solana({"risks": [], "lpLockedPct": 0})
+    ok = {"is_honeypot": "0", "is_open_source": "1", "is_mintable": "0", "hidden_owner": "0", "transfer_pausable": "0",
+          "buy_tax": "0", "sell_tax": "0.01", "holder_count": "900",
+          "holders": [{"percent": "0.9", "is_contract": 1, "address": "0xp"}, {"percent": "0.1", "is_contract": 0, "address": "0xb"}]}
+    assert safe_evm(ok)
+    for bad in ({"is_honeypot": None}, {"sell_tax": "0.5"}, {"sell_tax": ""}, {"holder_count": "2"}, {"is_mintable": "1"},
+                {"holders": [{"percent": "0.8", "is_contract": 0, "address": "0xb"}]}):
+        assert not safe_evm({**ok, **bad})
+    assert not safe_evm({})
+
+
+def test_dip_account():
+    crash = c(m5=-25, h1=-20, day=1e6, price=0.75)
+    assert dip(crash, T) and not dip({**crash, "pool": 5e4}, T) and not good(crash, T)
+    a = Account()
+    a.step(see(crash), RULES["dip"], T)
+    a.step(see({**crash, "price": 0.86}), RULES["dip"], T + 60)
+    assert a.d["wins"] == 1
+
+
 def test_slots():
     a = Account()
     a.step(see(*(c(f"C{i}") for i in range(150))), RULES["quick"], T)
@@ -99,7 +128,9 @@ def test_bot_restart_report_and_outage():
 
             async def prices(now):
                 return coins
-            b.prices = prices
+            async def scam_check(coins, now):
+                pass
+            b.prices, b.scam_check = prices, scam_check
             return b
         noon = T // 86400 * 86400 + 43200
         await make(see(c())).step(noon, discover=False)
