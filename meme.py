@@ -138,8 +138,10 @@ class Account:
         wants, take, stop, trail = rule
         for key, p in list(self.d["pos"].items()):
             c = coins.get(key)
-            if c:
-                p.update(price=c["price"], pool=c["pool"], seen=now, best=max(p["best"], c["price"]))
+            # Only the pool it was bought in counts: another pool of the same coin can show any price.
+            now_at = c and (c.get("pools", {}).get(p["pair"]) or (c["pair"] == p["pair"] and (c["price"], c["pool"])))
+            if now_at:
+                p.update(price=now_at[0], pool=now_at[1], seen=now, best=max(p["best"], now_at[0]))
             elif now - p["seen"] > GONE:
                 p.update(price=0.0)
                 self.sell(key, now)
@@ -217,7 +219,7 @@ class MemeBot:
 
     async def prices(self, now):
         """{id: coin} for every coin on the watch list and every coin owned."""
-        held = {k: p["pair"] for a in self.accounts.values() for k, p in a.d["pos"].items()}
+        held = {k: 1 for a in self.accounts.values() for k in a.d["pos"]}
         if len(self.watch) > MAX_WATCH:
             self.watch = dict(sorted(self.watch.items(), key=lambda x: -x[1])[:MAX_WATCH])
         jobs = []
@@ -230,18 +232,18 @@ class MemeBot:
             async with gate:
                 return await self.get(f"{DEX}/tokens/v1/{chain}/{','.join(ids)}") or []
         known = {**held, **self.watch}
-        out = {}
+        out, pools = {}, {}
         for rows in await asyncio.gather(*(one(*j) for j in jobs)):
             for c in filter(None, map(coin, rows)):
                 key = c["id"]
                 if key not in known:
                     continue
-                old = out.get(key)
-                # An owned coin is priced in the pool it was bought in, others in their biggest pool.
-                if key in held and old and old["pair"] == held[key]:
-                    continue
-                if not old or c["pair"] == held.get(key) or c["pool"] > old["pool"]:
-                    out[key] = c
+                if key in held:
+                    pools.setdefault(key, {})[c["pair"]] = (c["price"], c["pool"])
+                if key not in out or c["pool"] > out[key]["pool"]:
+                    out[key] = c                # new buys use the biggest pool
+        for key, seen in pools.items():
+            out[key]["pools"] = seen
         for key, c in out.items():
             if c["pool"] >= 10_000 and c["volume"] >= 1_000:
                 self.watch[key] = now           # still alive: keep watching

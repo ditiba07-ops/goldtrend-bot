@@ -65,6 +65,15 @@ def test_rug_pull_and_vanished_coin_are_full_losses():
     assert a.d["lost"] < -195 and not a.d["pos"]
 
 
+def test_owned_coin_is_priced_in_its_own_pool():
+    a, rule = Account(), RULES["patient"]
+    a.step(see(c()), rule, T)
+    a.step(see(c(price=7, pair="other")), rule, T + 30)                 # own pool missing: no news, no sale
+    assert a.d["pos"] and a.value() < START
+    a.step(see(c(price=7, pair="other", pools={"other": (7, 1e6), "pA": (0.8, 1e6)})), rule, T + 60)
+    assert a.d["losses"] == 1 and a.d["lost"] < -20
+
+
 def test_only_checked_coins_are_bought():
     a = Account()
     a.step(see(c(safe=False), c("B", safe=None), {k: v for k, v in c("C").items() if k != "safe"}), RULES["quick"], T)
