@@ -31,11 +31,16 @@ RULES = {"quick": (5, 5, None), "patient": (5, 10, None), "runner": (None, 10, 0
 # ---------------------------------------------------------------------------
 # Rules (no network)
 # ---------------------------------------------------------------------------
+def coin_id(chain, address):
+    """Base and BSC addresses mean the same in capitals or not; Solana's do not."""
+    return f"{chain}:{address if chain == 'solana' else address.lower()}"
+
+
 def coin(pair):
     """The parts of a DexScreener pair that are used, or None if it cannot be traded."""
     try:
         t = pair.get("txns", {}).get("m5", {})
-        c = {"id": f"{pair['chainId']}:{pair['baseToken']['address']}", "pair": pair["pairAddress"],
+        c = {"id": coin_id(pair["chainId"], pair["baseToken"]["address"]), "pair": pair["pairAddress"],
              "name": pair["baseToken"]["symbol"][:15], "price": float(pair["priceUsd"]),
              "pool": float(pair["liquidity"]["usd"]), "born": pair.get("pairCreatedAt", 0) / 1000,
              "m5": pair.get("priceChange", {}).get("m5", 0), "h1": pair.get("priceChange", {}).get("h1", 0),
@@ -175,7 +180,7 @@ class MemeBot:
                 found.append((chain, x["relationships"]["base_token"]["data"]["id"].split("_", 1)[1]))
         for c, address in found:
             if c in CHAINS:
-                self.watch[f"{c}:{address}"] = now
+                self.watch[coin_id(c, address)] = now
 
     async def prices(self, now):
         """{id: coin} for every coin on the watch list and every coin owned."""
@@ -191,14 +196,13 @@ class MemeBot:
         async def one(chain, ids):
             async with gate:
                 return await self.get(f"{DEX}/tokens/v1/{chain}/{','.join(ids)}") or []
-        known = {k.lower(): k for k in {**held, **self.watch}}
+        known = {**held, **self.watch}
         out = {}
         for rows in await asyncio.gather(*(one(*j) for j in jobs)):
             for c in filter(None, map(coin, rows)):
-                key = known.get(c["id"].lower())
-                if not key:
+                key = c["id"]
+                if key not in known:
                     continue
-                c["id"] = key
                 old = out.get(key)
                 # An owned coin is priced in the pool it was bought in, others in their biggest pool.
                 if key in held and old and old["pair"] == held[key]:

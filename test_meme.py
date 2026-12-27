@@ -75,6 +75,8 @@ def test_reads_dexscreener_and_ignores_broken_rows():
     row = {"chainId": "solana", "pairAddress": "P", "baseToken": {"address": "X", "symbol": "DOG"}, "priceUsd": "0.5",
            "liquidity": {"usd": 9}, "txns": {"m5": {"buys": 2, "sells": 1}}, "priceChange": {}, "volume": {}}
     assert coin(row)["id"] == "solana:X" and coin(row)["m5"] == 0
+    evm = {**row, "chainId": "bsc", "baseToken": {"address": "0xAbC", "symbol": "DOG"}}
+    assert coin(evm)["id"] == "bsc:0xabc"               # one coin, however the address is written
     assert coin({**row, "liquidity": None}) is None and coin({**row, "priceUsd": None}) is None
 
 
