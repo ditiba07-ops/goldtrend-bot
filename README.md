@@ -130,29 +130,34 @@ Price jumps can fill a stop at a worse price than planned.
 
 Repeat the tests: see the top of `forex_backtest.py` and `forex_research.py`.
 
-## Meme coin bot (pretend money only)
+## AURIX, the Solana meme coin bot (pretend money only)
 
-Finds meme coins of any age on DexScreener and GeckoTerminal (Solana, Base, BSC) and trades their live prices with
-**pretend money**. It has no wallet and cannot place real orders. It buys $100 of a coin, up to 100 coins at once, when
-the pool holds at least $20,000, people are both buying and selling, and the coin is at least 15 minutes old. It must
-also pass a scam check: RugCheck on Solana, GoPlus on Base and BSC. A coin they know nothing about is not bought. The
-check lowers the risk of scams but cannot remove it. Four accounts of $10,000 are compared:
+Finds Solana meme coins of any age on DexScreener and GeckoTerminal and trades them with **pretend money**. It has no
+wallet and cannot place real orders. Each pretend trade is filled at a live Jupiter quote, so pool fees and price impact
+are real; $0.03 per swap is added for the network (an estimate). Real trading can still be worse: prices move before an
+order arrives, and orders can fail.
+
+Five accounts of $100 are compared. Each trade is $10, with at most 10 coins open:
 
 | Account | Buys | Takes profit | Cuts the loss |
 |---|---|---|---|
-| QUICK | rising coins | +$5 | -$5 |
-| PATIENT | rising coins | +$5 | -$10 |
-| RUNNER | rising coins | 15% below the best price | -$10 |
-| DIP | bigger coins that fell 20% in 5 minutes | +$10 | -$40 |
+| RISING | coins up 5-30% in an hour on growing volume | 20% below the best price | -15% |
+| BIG | rising coins with at least $300,000 in the pool | +10% | -10% |
+| CLIMB | coins climbing steadily for a day | 20% below the best price | -15% |
+| CRASH | busy coins that fell 20% in 5 minutes | +10% | -20% |
+| LUCK | safe coins at random | 20% below the best price | -15% |
 
-DIP follows a YouTube video that claimed +40% in 8 days; nobody has confirmed that.
+LUCK is the comparison: a strategy that does not beat it has found nothing. The report says "Not proven" until an account
+has 200 closed trades, is in profit, beats LUCK, and stays in profit without its best trade.
 
-Costs are an estimate: 1% each way plus price impact, so a trade starts about $3 down. Real trading can be worse.
-**It has not been shown to make money.** An earlier version on Binance coins lost $1,800 to $3,400 a month on $10,000 in
-the backtest. Do not use these rules with real money or sell them as signals.
+Protection: a coin must pass RugCheck, and Jupiter must offer at least 97% of the money back for selling it straight away.
+A coin that cannot be sold for 30 minutes counts as a full loss. An account that is down 10% on the day stops buying until
+the next day (UTC). This lowers the risk of scams but cannot remove it.
+
+**It has not been shown to make money.** Do not use these rules with real money or sell them as signals.
 
 **Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. You get a report every evening. Admin commands:
-`/meme` (result now, open losses included) and `/memereset` (start again at $10,000).
+`/meme` (result now, open losses included) and `/memereset` (start again at $100).
 
 ## Before charging people
 

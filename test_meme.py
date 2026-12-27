@@ -3,118 +3,92 @@ import asyncio
 
 import pytest
 
-from meme import FEE, REST, RULES, GONE, SLOTS, STAKE, START, Account, MemeBot, coin, dip, good, safe_evm, safe_solana
+import meme
+from meme import GONE, NETWORK, REST, RULES, SLOTS, SOL, STAKE, START, USDC, Account, MemeBot, big, climb, coin, crash, rising, safe
 
 T = 1_800_000_000
 
 
 def c(name="A", price=1.0, **kw):
-    return {"id": "solana:" + name, "pair": "p" + name, "name": name, "price": price, "pool": 1e6, "born": T - 1e6,
-            "m5": 5, "h1": 5, "volume": 1e5, "buys": 30, "sells": 10, "safe": True, **kw}
+    return {"id": name, "pair": "p" + name, "name": name, "price": price, "pool": 1e6, "born": T - 1e6, "m5": 5, "h1": 10,
+            "h6": 5, "h24": 20, "volume": 1e5, "day": 6e5, "buys": 30, "sells": 10, **kw}
 
 
 def see(*coins):
     return {x["id"]: x for x in coins}
 
 
-def test_costs_and_price_impact():
+def owner(*names):
     a = Account()
-    a.buy(c(), T)
-    assert a.value() == pytest.approx(START - STAKE + STAKE * (1 - FEE) ** 2, abs=0.1)
-    b = Account()
-    b.buy(c(pool=2000), T)                      # tiny pool: getting in and out costs far more
-    assert b.value() < a.value() - 10
+    for n in names or ("A",):
+        a.buy(c(n), 1000, 9.9, T)
+    return a
 
 
-@pytest.mark.parametrize("bad", [{"pool": 5000}, {"sells": 0}, {"born": T - 60}, {"buys": 5}, {"m5": -2}, {"m5": 300},
+@pytest.mark.parametrize("bad", [{"pool": 5000}, {"sells": 0}, {"born": T - 60}, {"buys": 5}, {"m5": -2}, {"h1": 300},
                                  {"h1": -1}, {"volume": 10}, {"name": "USDC"}])
 def test_filters(bad):
-    assert good(c(), T) and not good({**c(), **bad}, T)
+    assert rising(c(), T) and not rising({**c(), **bad}, T)
 
 
-def test_take_profit_stop_and_rest():
-    a, rule = Account(), RULES["quick"]
-    a.step(see(c()), rule, T)
-    a.step(see(c(price=1.05)), rule, T + 30)
-    assert a.d["pos"]                           # +5% is only about +$3 after costs
-    a.step(see(c(price=1.08)), rule, T + 60)
-    assert a.d["wins"] == 1 and a.d["won"] >= 5 and not a.d["pos"]
-    a.step(see(c()), rule, T + REST + 90)
-    assert a.d["pos"]                           # allowed again after the rest
-    a.step(see(c(price=0.96)), rule, T + REST + 120)
-    assert a.d["losses"] == 1 and -7 < a.d["lost"] <= -5
+def test_other_strategies():
+    assert big(c(), T) and not big(c(pool=1e5), T)
+    assert climb(c(), T) and not climb(c(h24=500), T)
+    assert crash(c(m5=-25), T) and not crash(c(m5=-90), T) and not crash(c(), T)
 
 
-def test_runner_follows_the_price_up():
-    a, rule = Account(), RULES["runner"]
-    for i, p in enumerate((1, 1.5, 3, 2.7)):
-        a.step(see(c(price=p)), rule, T + i)
-    assert a.d["pos"]
-    a.step(see(c(price=2.5)), rule, T + 9)
-    assert a.d["won"] > 100
+def test_take_profit_and_stop():
+    a = owner()
+    for price, sells in ((1.05, []), (1.12, ["A"]), (0.95, []), (0.9, ["A"])):
+        a.update(see(c(price=price)), T + 30)
+        assert a.to_sell(RULES["big"], T + 30) == sells, price
 
 
-def test_rug_pull_and_vanished_coin_are_full_losses():
-    a, rule = Account(), RULES["patient"]
-    a.step(see(c(), c("B")), rule, T)
-    a.step(see(c(price=0.9, pool=5), c("B")), rule, T + 30)      # money taken out of the pool
-    assert a.d["lost"] < -95
-    a.step({}, rule, T + 60)
-    assert "solana:B" in a.d["pos"]
-    a.step({}, rule, T + 31 + GONE)
-    assert a.d["lost"] < -195 and not a.d["pos"]
+def test_trailing_stop_follows_the_price_up():
+    a = owner()
+    for price, sells in ((3, []), (2.5, []), (2.3, ["A"])):
+        a.update(see(c(price=price)), T + 30)
+        assert a.to_sell(RULES["rising"], T + 30) == sells, price
 
 
-def test_owned_coin_is_priced_in_its_own_pool():
-    a, rule = Account(), RULES["patient"]
-    a.step(see(c()), rule, T)
-    a.step(see(c(price=7, pair="other")), rule, T + 30)                 # own pool missing: no news, no sale
-    assert a.d["pos"] and a.value() < START
-    a.step(see(c(price=7, pair="other", pools={"other": (7, 1e6), "pA": (0.8, 1e6)})), rule, T + 60)
-    assert a.d["losses"] == 1 and a.d["lost"] < -20
+def test_only_the_pool_it_was_bought_in_counts():
+    a = owner()
+    a.update(see(c(price=7, pair="other")), T + 30)
+    assert a.value() < START
+    a.update(see(c(price=7, pair="other", pools={"other": 7, "pA": 0.5})), T + 60)
+    assert a.to_sell(RULES["big"], T + 60) == ["A"] and a.value() < START - 4
 
 
-def test_only_checked_coins_are_bought():
-    a = Account()
-    a.step(see(c(safe=False), c("B", safe=None), {k: v for k, v in c("C").items() if k != "safe"}), RULES["quick"], T)
-    assert not a.d["pos"]
+def test_coin_nobody_buys_is_a_full_loss_after_a_while():
+    a = owner()
+    a.sell("A", None, T)
+    assert a.d["pos"] and a.to_sell(RULES["big"], T + 30) == ["A"]      # tries again
+    a.sell("A", None, T + GONE)
+    assert a.d["lost"] == -STAKE and not a.d["pos"]
+
+
+def test_limits():
+    a = owner(*(f"C{i}" for i in range(SLOTS)))
+    assert not a.can_buy("X", T)
+    b = owner()
+    b.can_buy("X", T)
+    b.sell("A", 11, T)
+    assert not b.can_buy("A", T + 60) and b.can_buy("A", T + REST)
+    b.d["cash"] = b.d["morning"] * 0.89                                 # bad day: stop buying, start again tomorrow
+    assert not b.can_buy("X", T + 60) and b.can_buy("X", T + 2 * 86400)
 
 
 def test_scam_check():
-    assert safe_solana({"risks": [{"level": "warn"}], "lpLockedPct": 95})
-    assert not safe_solana({"risks": [{"level": "danger"}], "lpLockedPct": 95})
-    assert not safe_solana({"risks": [], "lpLockedPct": 0})
-    ok = {"is_honeypot": "0", "is_open_source": "1", "is_mintable": "0", "hidden_owner": "0", "transfer_pausable": "0",
-          "buy_tax": "0", "sell_tax": "0.01", "holder_count": "900",
-          "holders": [{"percent": "0.9", "is_contract": 1, "address": "0xp"}, {"percent": "0.1", "is_contract": 0, "address": "0xb"}]}
-    assert safe_evm(ok)
-    for bad in ({"is_honeypot": None}, {"sell_tax": "0.5"}, {"sell_tax": ""}, {"holder_count": "2"}, {"is_mintable": "1"},
-                {"holders": [{"percent": "0.8", "is_contract": 0, "address": "0xb"}]}):
-        assert not safe_evm({**ok, **bad})
-    assert not safe_evm({})
-
-
-def test_dip_account():
-    crash = c(m5=-25, h1=-20, day=1e6, price=0.75)
-    assert dip(crash, T) and not dip({**crash, "pool": 5e4}, T) and not good(crash, T)
-    a = Account()
-    a.step(see(crash), RULES["dip"], T)
-    a.step(see({**crash, "price": 0.86}), RULES["dip"], T + 60)
-    assert a.d["wins"] == 1
-
-
-def test_slots():
-    a = Account()
-    a.step(see(*(c(f"C{i}") for i in range(150))), RULES["quick"], T)
-    assert len(a.d["pos"]) == SLOTS and a.d["cash"] >= 0
+    assert safe({"risks": [{"level": "warn"}], "lpLockedPct": 95})
+    assert not safe({"risks": [{"level": "danger"}], "lpLockedPct": 95})
+    assert not safe({"risks": [], "lpLockedPct": 0})
 
 
 def test_reads_dexscreener_and_ignores_broken_rows():
     row = {"chainId": "solana", "pairAddress": "P", "baseToken": {"address": "X", "symbol": "DOG"}, "priceUsd": "0.5",
            "liquidity": {"usd": 9}, "txns": {"m5": {"buys": 2, "sells": 1}}, "priceChange": {}, "volume": {}}
-    assert coin(row)["id"] == "solana:X" and coin(row)["m5"] == 0
-    evm = {**row, "chainId": "bsc", "baseToken": {"address": "0xAbC", "symbol": "DOG"}}
-    assert coin(evm)["id"] == "bsc:0xabc"               # one coin, however the address is written
+    assert coin(row)["id"] == "X" and coin(row)["m5"] == 0
+    assert coin({**row, "chainId": "bsc"}) is None
     assert coin({**row, "liquidity": None}) is None and coin({**row, "priceUsd": None}) is None
 
 
@@ -125,30 +99,77 @@ class DB(dict):
     set_json = dict.__setitem__
 
 
-def test_bot_restart_report_and_outage():
+def make(db, notes, coins, back=0.99, dead=False, down=False):
+    """A bot on a fake market: 100 units per dollar, selling returns `back` of the coin's price."""
+    async def notify(t):
+        notes.append(t)
+    b = MemeBot(None, db, notify)
+
+    async def prices(now):
+        return coins
+
+    async def get(url, **p):
+        if "rugcheck" in url:
+            return {"risks": [], "lpLockedPct": 100}
+        if down:
+            return None
+        if p["inputMint"] == SOL:
+            return {"outAmount": "60000000"}
+        if p["inputMint"] == USDC:
+            return {"outAmount": str(int(p["amount"]) * 100)}
+        return None if dead else {"outAmount": str(int(int(p["amount"]) / 100 * coins[p["inputMint"]]["price"] * back))}
+    b.prices, b.get = prices, get
+    return b
+
+
+@pytest.fixture(autouse=True)
+def fast(monkeypatch):
+    monkeypatch.setattr(meme, "QUOTE_GAP", 0)
+
+
+def test_buys_and_sells_at_quotes():
     async def go():
-        notes, db = [], DB()
+        db, now = DB(), T // 86400 * 86400
+        await make(db, [], see(c())).step(now, discover=False)
+        b = make(db, [], see(c(price=1.2)))
+        d = b.accounts["big"].d
+        assert d["pos"] and b.accounts["big"].value() == pytest.approx(START - STAKE + (STAKE - NETWORK) * 0.99 - NETWORK)
+        await b.step(now + 30, discover=False)
+        assert d["wins"] == 1 and d["won"] == pytest.approx((STAKE - NETWORK) * 1.2 * 0.99 - NETWORK - STAKE)
+    asyncio.run(go())
 
-        async def notify(t):
-            notes.append(t)
 
-        def make(coins):
-            b = MemeBot(None, db, notify)
+def test_coin_that_cannot_be_sold_back_is_not_bought():
+    async def go():
+        for kw in ({"back": 0.02}, {"back": 0.95}, {"dead": True}):
+            b = make(DB(), [], see(c()), **kw)
+            await b.step(T, discover=False)
+            assert b.refused and not any(a.d["pos"] for a in b.accounts.values())
+    asyncio.run(go())
 
-            async def prices(now):
-                return coins
-            async def scam_check(coins, now):
-                pass
-            b.prices, b.scam_check = prices, scam_check
-            return b
-        noon = T // 86400 * 86400 + 43200
-        await make(see(c())).step(noon, discover=False)
-        await make({}).step(noon + 2 * GONE, discover=False)     # whole site down: sell nothing
-        bot = make(see(c(price=0.97)))
-        assert bot.accounts["patient"].d["pos"]
-        await bot.step(noon + 8 * 3600, discover=False)
-        await bot.step(noon + 8 * 3600 + 30, discover=False)
-        assert len(notes) == 1 and "PRETEND" in notes[0] and "❌ PATIENT" in notes[0]
-        bot.command("/memereset")
-        assert make({}).accounts["quick"].value() == START
+
+def test_jupiter_outage_is_not_a_loss_but_a_dead_coin_is():
+    async def go():
+        for kw, lost in (({"down": True}, 0), ({"dead": True}, 1)):
+            db = DB()
+            await make(db, [], see(c())).step(T, discover=False)
+            b = make(db, [], see(c(price=0.5)), **kw)
+            await b.step(T + 30, discover=False)
+            await b.step(T + 60 + GONE, discover=False)
+            assert b.accounts["big"].d["losses"] == lost
+    asyncio.run(go())
+
+
+def test_restart_report_outage_and_reset():
+    async def go():
+        notes, db, noon = [], DB(), T // 86400 * 86400 + 43200
+        await make(db, notes, see(c())).step(noon, discover=False)
+        await make(db, notes, {}).step(noon + 2 * GONE, discover=False)     # whole site down: sell nothing
+        b = make(db, notes, see(c(price=0.97)))
+        assert b.accounts["big"].d["pos"]
+        await b.step(noon + 8 * 3600, discover=False)
+        await b.step(noon + 8 * 3600 + 30, discover=False)
+        assert len(notes) == 1 and "PRETEND" in notes[0] and "❌ BIG" in notes[0] and "Not proven" in notes[0]
+        b.command("/memereset")
+        assert make(db, notes, {}).accounts["big"].value() == START
     asyncio.run(go())
