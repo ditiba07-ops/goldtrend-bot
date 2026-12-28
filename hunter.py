@@ -1,7 +1,7 @@
 """
 HUNTER: buys at most one Solana meme coin at a time, two a day, and only when real people talk about it on X.
 It starts with pretend money. An admin turns on REAL MONEY with "/huntreal YES"; that needs SOLANA_KEY.
-Runs inside bot.py when HUNT=1. See README.md. It has not been shown to make money.
+Runs inside bot.py unless HUNT=0. See README.md. It has not been shown to make money.
 
 A coin must pass: price rules (early), RugCheck, real people on X (crowd), and a fair price for selling it
 straight back. All amounts are in SOL, because that is what the wallet holds.
@@ -34,6 +34,7 @@ PRETEND = 10.0              # dollars in the pretend wallet
 BUYS_A_DAY = 2
 TOTAL_STOP = 0.30           # real money: no more buying after losing this part of the start amount
 SEARCHES_A_DAY = 40         # paid X searches
+FREE_SEARCHES = 10          # without a key: AnyAPI allows a few free ones a day
 ASK_AGAIN = 2 * 3600        # seconds before the same coin is looked up on X again
 REST = 7 * 86400            # seconds before the same coin may be bought again
 PEOPLE = 5                  # different real people in the last six hours
@@ -127,6 +128,10 @@ class Hunter(MemeBot):
     def real(self):
         return self.s["mode"] == "real"
 
+    @property
+    def searches(self):
+        return SEARCHES_A_DAY if self.twitter else FREE_SEARCHES
+
     async def tell_once(self, what, text):
         """At most once a day for the same subject."""
         if what not in self.s["told"]:
@@ -169,8 +174,13 @@ class Hunter(MemeBot):
         self.s["searches"] += 1
         self.save()
         status, d = await self.post("twitter", TWITTER, {"query": coin, "queryType": "Latest"},
-                                    {"Authorization": f"Bearer {self.twitter}"})
-        if status in (401, 402, 403):
+                                    {"Authorization": f"Bearer {self.twitter}"} if self.twitter
+                                    else {"X-Anyapi-Keyless": "1"})
+        if not self.twitter and status in (401, 402, 403, 429):
+            await self.tell_once("twitter", "🐦 HUNTER used up today's free X searches. It buys nothing more until tomorrow. "
+                                            "Add ANYAPI_KEY for more searches.")
+            self.s["searches"] = FREE_SEARCHES
+        elif status in (401, 402, 403):
             await self.tell_once("twitter", "🐦 HUNTER cannot search X: " + (
                 "the money on your AnyAPI account is used up." if status == 402 else "ANYAPI_KEY was refused.")
                 + " It buys nothing until this is fixed.")
@@ -333,7 +343,7 @@ class Hunter(MemeBot):
         good = await self.scam_check(sorted(fit, key=lambda k: -coins[k]["volume"]), now)
         best = []
         for key in good:
-            if key in s["asked"] or s["searches"] >= SEARCHES_A_DAY:
+            if key in s["asked"] or s["searches"] >= self.searches:
                 continue
             tweets = await self.tweets(key)
             if tweets is None:
@@ -398,7 +408,7 @@ class Hunter(MemeBot):
         elif not s["paused"] and s["buys"] < BUYS_A_DAY:
             usd = await self.quote(SOL, USDC, LAMPORTS)
             s["usd"] = usd / 1e6 if usd else s["usd"]
-            if usd and self.twitter:
+            if usd and (self.twitter or not self.real):     # real money never depends on the free searches
                 if s["cash"] is None:
                     s["cash"] = PRETEND / s["usd"]
                 if discover:
@@ -424,8 +434,8 @@ class Hunter(MemeBot):
     async def report(self):
         s, book = self.s, self.s[self.s["mode"]]
         have, p = await self.wallet(), s["pos"]
-        out = [self.label(), "Buying is stopped" if s["paused"] else "Looking for coins" if self.twitter
-               else "Not buying: add ANYAPI_KEY so it can search X", ""]
+        out = [self.label(), "Buying is stopped" if s["paused"] else "Not buying: add ANYAPI_KEY so it can search X"
+               if self.real and not self.twitter else "Looking for coins", ""]
         out.append("Wallet: " + ("unknown right now" if have is None else self.money(have)))
         if self.real:
             out.append(f"Address: {self.key.pubkey()}")
@@ -435,11 +445,15 @@ class Hunter(MemeBot):
         if s["pending"]:
             out.append("An order is being checked.")
         out += [f"Closed: {book['wins']} won, {book['losses']} lost, together {self.money(book['pl'], True)}",
-                f"Today: {s['buys']} of {BUYS_A_DAY} buys, {s['searches']} of {SEARCHES_A_DAY} X searches",
+                f"Today: {s['buys']} of {BUYS_A_DAY} buys, {s['searches']} of {self.searches} X searches",
                 f"Last look: {self.looked}"]
         if book["log"]:
             out.append("Last sales: " + ", ".join(f"{n} {self.money(pl, True)}" for _, n, pl in book["log"][-5:]))
         return "\n".join(out)
+
+    async def public(self):
+        """The report for the web page. Real money and the wallet are never shown there."""
+        return "HUNTER uses real money now. Send /hunt to the bot in Telegram." if self.real else await self.report()
 
     async def command(self, cmd, args=()):
         """/hunt, /huntreal YES, /huntstop, /huntsell (admins only, checked by the bot)."""
@@ -474,5 +488,6 @@ class Hunter(MemeBot):
         return await self.report()
 
     async def loop(self):
+        await self.notify(f"{self.label()} is running. Send /hunt any time to see if it wins or loses.")
         await asyncio.sleep(60)                 # after an update the old copy of the bot may still be finishing
         await super().loop()

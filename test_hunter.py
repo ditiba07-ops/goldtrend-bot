@@ -303,3 +303,17 @@ def test_no_real_money_without_keys():
     assert "First add" in asyncio.run(b.command("/huntreal", ["YES"]))
     with pytest.raises(ValueError):
         Hunter(None, DB(hunter='{"mode": "real"}'), None)
+
+
+def test_free_searches_only_for_pretend_money():
+    b = World(real=False)
+    b.twitter = ""
+    run(b, T)
+    assert b.s["pos"] and not b.sent and b.searches == hunter.FREE_SEARCHES
+
+
+def test_web_page_never_shows_the_wallet():
+    b = World(real=False)
+    assert "pretend" in asyncio.run(b.public())
+    b.s["mode"] = "real"
+    assert str(KEY.pubkey()) not in asyncio.run(b.public())
