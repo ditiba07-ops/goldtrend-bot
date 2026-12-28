@@ -29,7 +29,7 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 ## 4. Put the code on GitHub (browser, 5 min)
 
 1. Sign up at **github.com** → **+** → New repository → name `goldtrend-bot` → **Private** → Create.
-2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `meme.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
+2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `meme.py`, `hunter.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
    (Unzip `goldtrend-bot.zip` first in your phone's Files app.)
 3. Commit changes.
 
