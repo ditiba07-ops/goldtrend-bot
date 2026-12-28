@@ -1,2 +1,4 @@
 aiohttp>=3.9
 Pillow>=10.1
+tzdata
+solders>=0.27,<1

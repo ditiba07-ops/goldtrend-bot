@@ -17,7 +17,7 @@ Gold momentum: PAXG/USDT last closed daily candle vs. 60 days earlier.
 
 Payments: NOWPayments invoices + IPN webhook. Channels are detected automatically
 when the bot is made admin (a channel whose name contains "VIP" becomes the VIP channel).
-Configuration via environment variables (see README.md). Only dependency: aiohttp.
+Configuration via environment variables (see README.md). Dependencies: requirements.txt.
 """
 
 import asyncio
@@ -32,6 +32,10 @@ import time
 from datetime import datetime, timezone
 
 from aiohttp import ClientSession, ClientTimeout, web
+
+import forex
+import hunter
+import meme
 
 log = logging.getLogger("goldtrend")
 TIERS = ("basic", "vip")
@@ -390,6 +394,9 @@ def verify_ipn(body: bytes, signature: str, secret: str) -> bool:
 # ---------------------------------------------------------------------------
 class Bot:
     def __init__(self, cfg: Config, db: DB):
+        self.fx = None      # forex agent, set in main() when configured
+        self.meme = None    # pretend-money meme coin bot, same
+        self.hunter = None  # meme coin bot that can use real money, same
         self.cfg, self.db = cfg, db
         self.api = f"https://api.telegram.org/bot{cfg.token}"
         self.http: ClientSession | None = None
@@ -612,6 +619,41 @@ class Bot:
             kind = args[0] if args and args[0] in ("midday", "evening") else "evening"
             await self.vip_update(kind, force=True)
             await self.send(uid, f"VIP {kind} update posted.")
+        elif cmd in ("/fx", "/fxpause", "/fxresume", "/fxcloseall"):
+            if not self.fx:
+                await self.send(uid, "The trading agent is not set up. Add OANDA_TOKEN and OANDA_ACCOUNT.")
+                return
+            try:
+                text = await self.fx.command(cmd)
+            except Exception as e:
+                log.exception("forex command failed")
+                text = f"{cmd} did not finish ({type(e).__name__}: {e}). Check your trades in the OANDA app."
+            await self.send_plain(uid, text)
+        elif cmd in ("/meme", "/memereset"):
+            await self.send_plain(uid, self.meme.command(cmd) if self.meme else
+                                  "The meme coin bot is off. Add MEME_BOT with the value 1.")
+        elif cmd in ("/hunt", "/huntreal", "/huntstop", "/huntsell"):
+            await self.send_plain(uid, await self.hunter.command(cmd, args) if self.hunter else
+                                  "HUNTER is off. Add HUNT with the value 1.")
+
+    async def send_plain(self, chat_id, text):
+        """No Markdown: names like EUR_USD would break it."""
+        try:
+            await self.tg("sendMessage", chat_id=chat_id, text=text)
+        except Exception:
+            log.exception("could not send to %s", chat_id)
+
+    async def fx_notify(self, text):
+        for uid in self.cfg.admin_ids:
+            await self.send_plain(uid, text)
+
+    async def fx_loop(self):
+        while True:
+            try:
+                await self.fx.step()
+            except Exception:
+                log.exception("forex step failed")
+            await asyncio.sleep(300)
 
     async def on_callback(self, cb):
         uid = cb["from"]["id"]
@@ -834,7 +876,25 @@ async def main():
         {"command": "signal", "description": "Today's signal (members)"},
         {"command": "join", "description": "New channel invite (members)"},
     ])
-    await asyncio.gather(bot.poll(), bot.scheduler())
+    jobs = [bot.poll(), bot.scheduler()]
+    try:
+        bot.fx = forex.Agent.from_env(bot.http, bot.db, bot.fx_notify)
+    except ValueError as e:         # a bad forex setting must not stop the signal bot
+        log.error("Trading agent not started: %s", e)
+        await bot.fx_notify(f"Trading agent not started: {e}")
+    if bot.fx:
+        jobs.append(bot.fx_loop())
+    if env("HUNT") == "1":
+        try:
+            bot.hunter = hunter.Hunter(bot.http, bot.db, bot.fx_notify, env("SOLANA_KEY"), env("ANYAPI_KEY"), env("SOLANA_RPC"))
+            jobs.append(bot.hunter.loop())
+        except ValueError as e:     # a bad key must not stop the signal bot
+            log.error("HUNTER not started: %s", e)
+            await bot.fx_notify(f"HUNTER not started: {e}")
+    elif env("MEME_BOT") == "1":    # not both: they would share Jupiter's free limit
+        bot.meme = meme.MemeBot(bot.http, bot.db, bot.fx_notify)
+        jobs.append(bot.meme.loop())
+    await asyncio.gather(*jobs)
 
 
 if __name__ == "__main__":
