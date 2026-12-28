@@ -193,6 +193,28 @@ Admin commands: `/hunt` (result now), `/huntreal` (real money), `/huntstop` (no 
 `/huntsell` (sell the open coin now). The page `/hunt` on your Railway address shows the pretend result to anyone who has
 the link; it never shows real money or the wallet. To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
 
+## Gold martingale (experiment, demo only)
+
+`GoldMartingale.mq5` is a MetaTrader 5 robot that adds bigger positions as gold moves against it, like the "99% win rate"
+robots on TikTok. **It wins almost every time and still loses money.** It is separate from the Telegram bot and refuses real accounts.
+
+**Test results**, a new $10,000 account every week from January 2025 to December 2026, each run for 90 days (91 overlapping accounts):
+
+| | Trades won | Accounts blown up | Accounts in profit | Middle account ends at |
+|---|---|---|---|---|
+| Classic: doubles up to 8 positions, no stop | 98.9% | 100% | 2% | $2,505 |
+| Classic at a quarter of the size | 99.5% | 96% | 4% | $1,435 |
+| Capped (the robot's default): x1.5, 5 positions, 3% stop | 93.4% | 0% | 8% | $7,305 |
+| One position, no adding | 94.8% | 0% | 11% | $9,512 |
+
+Choosing buy or sell at random did about as well. Do not use it with real money or sell it as signals.
+
+**Setup:** on a computer with MetaTrader 5, open a **demo** account of the "hedging" type with $10,000. In MetaEditor create an
+Expert Advisor called `GoldMartingale`, paste the file in and press **Compile**. Drag it onto a gold chart (XAUUSD) and switch on
+**Algo Trading**. For the classic version set `Multiplier` 2, `MaxLevels` 8, `BasketStop` 0. View > Strategy Tester replays the past.
+
+Repeat the test: see the top of `martingale_backtest.py`.
+
 ## Before charging people
 
 - Results shown are a backtest, not live trading. Keep the risk warning on your site and in the bot.
