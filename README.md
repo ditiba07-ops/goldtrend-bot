@@ -193,6 +193,31 @@ Admin commands: `/hunt` (result now), `/huntreal` (real money), `/huntstop` (no 
 `/huntsell` (sell the open coin now). The page `/hunt` on your Railway address shows the pretend result to anyone who has
 the link; it never shows real money or the wallet. To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
 
+## GoldTrend, the MetaTrader 5 robot
+
+`GoldTrend.mq5` trades the signal bot's rule on a broker account: once a day it owns gold if the last close is above the close 60
+trading days earlier, otherwise nothing. One position, no selling short, no adding to losers. It works on demo and real accounts.
+
+**Test results**, gold futures prices January 2001 - December 2026, after spread and interest of 2.5% above the US rate (not real trading):
+
+| | Per year | Worst drop |
+|---|---|---|
+| Size 0.5 (default) | +2.1% | 21% |
+| Size 1 | +3.8% | 37% |
+| Size 2 | +6.2% | 60% |
+| Owning a gold bar, no interest | +10.5% | 44% |
+
+- It wins only 38% of its trades. It lost money in 10 of the 26 years, with three bad years in a row (2013-15: -11%, -9%, -14% at size 1).
+- Simply owning gold did much better: broker interest eats most of the robot's profit. The future can be worse than the test.
+- Its logic was checked by replaying these prices through the robot's code outside MetaTrader. **Run it on a demo account first.**
+
+**Setup:** on a computer with MetaTrader 5, put the file in `MQL5/Experts`, press **Compile** in MetaEditor, drag it onto a gold chart
+(XAUUSD) and switch on **Algo Trading**. On a real account also type `YES` in `RealMoney`. The smallest order is usually 0.01 lot (1 ounce), so with gold at
+$3,570 it needs about $7,150 at size 0.5 or $3,570 at size 1; with less it does not trade.
+After a 30% drop from the account's high (`MaxDrop`) it sells and stops for good. Taking money out of the account counts as a drop.
+
+Repeat the test: see the top of `trend_backtest.py`.
+
 ## Gold martingale (experiment, demo only)
 
 `GoldMartingale.mq5` is a MetaTrader 5 robot that adds bigger positions as gold moves against it, like the "99% win rate"
