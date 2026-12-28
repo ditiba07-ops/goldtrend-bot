@@ -47,7 +47,7 @@ def coin(pair):
              "price": float(pair["priceUsd"]), "pool": float(pair["liquidity"]["usd"]),
              "born": pair.get("pairCreatedAt", 0) / 1000, "m5": change.get("m5", 0), "h1": change.get("h1", 0),
              "h6": change.get("h6", 0), "h24": change.get("h24", 0), "volume": volume.get("h1", 0),
-             "day": volume.get("h24", 0), "buys": t.get("buys", 0), "sells": t.get("sells", 0)}
+             "day": volume.get("h24", 0), "cap": pair.get("marketCap") or pair.get("fdv") or 0, "buys": t.get("buys", 0), "sells": t.get("sells", 0)}
     except (KeyError, TypeError, ValueError):
         return None
     return c if pair.get("chainId") == "solana" and c["price"] > 0 and c["pool"] > 0 else None
@@ -194,10 +194,14 @@ class MemeBot:
             log.info("%s: %s", url, type(e).__name__)
             return None
 
-    async def quote(self, sell, buy, amount):
-        """Raw units Jupiter would pay right now, or None."""
+    async def quote_turn(self):
+        """Waits until Jupiter may be asked again."""
         await asyncio.sleep(max(self.next_quote - time.monotonic(), 0))
         self.next_quote = time.monotonic() + QUOTE_GAP
+
+    async def quote(self, sell, buy, amount):
+        """Raw units Jupiter would pay right now, or None."""
+        await self.quote_turn()
         d = await self.get(JUPITER, inputMint=sell, outputMint=buy, amount=str(int(amount)))
         try:
             return int(d["outAmount"]) or None

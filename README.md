@@ -159,6 +159,39 @@ the next day (UTC). This lowers the risk of scams but cannot remove it.
 **Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. You get a report every evening. Admin commands:
 `/meme` (result now, open losses included) and `/memereset` (start again at $100).
 
+## HUNTER, the meme coin bot that can use real money
+
+It looks for one good Solana meme coin instead of making many trades. It holds one coin at a time and buys at most two a
+day, often none. **It has not been shown to make money. Use only money you can lose completely.**
+
+A coin must pass all of these:
+
+1. **Early:** up 5-150% in a day, not jumping or crashing right now, at least 6 hours old, at least $50,000 in the pool, and
+   a total value of at most 50 times the pool (far more is typical of fake coins).
+2. **Scam check:** RugCheck finds no danger and most of the pool is locked.
+3. **Real people on X:** at least 5 different accounts, each older than 180 days with 100 followers, wrote about its exact
+   address in the last 6 hours, and not fewer in the newest 3 hours. Adverts ("DM me", "20X on my call") and copies do not count.
+4. **It can be sold:** Jupiter offers at least 97% back for selling it straight away. With real money, Solana also does a
+   trial run of the buy first.
+
+One coin gets half of the wallet, at most $25. It sells at +30%, at -15%, or after 48 hours. A sudden crash can lose much
+more than 15%. With real money it stops buying after losing 30% of the start amount.
+
+**Setup** (Railway → Variables; never send these keys to anyone, not in a chat either):
+
+| Variable | Value |
+|---|---|
+| `HUNT` | `1` (AURIX is off while HUNTER is on) |
+| `ANYAPI_KEY` | Key from getanyapi.com for searching X. At most 40 searches a day, about $0.50 a month; the smallest top-up is $10 |
+| `SOLANA_KEY` | Only for real money: the private key of a **new** Solana wallet used for nothing else |
+| `SOLANA_RPC` | Optional: your own Solana server address, if the free public one is too slow |
+
+The wallet needs **SOL**, at least $10. Without `SOLANA_KEY` everything is pretend money. With it, it is still pretend money
+until you send `/huntreal YES`. The bot needs the volume from the main setup, because it stores the open coin there.
+
+Admin commands: `/hunt` (result now), `/huntreal` (real money), `/huntstop` (no new buys, an open coin is still sold),
+`/huntsell` (sell the open coin now). To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
+
 ## Before charging people
 
 - Results shown are a backtest, not live trading. Keep the risk warning on your site and in the bot.
