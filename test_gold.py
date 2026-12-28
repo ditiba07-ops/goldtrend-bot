@@ -3,7 +3,7 @@ import asyncio
 import json
 import random
 
-from gold import CANDLE, ROBOTS, GoldTest
+from gold import CANDLE, ROBOTS, GoldTest, Robot
 from martingale_backtest import run
 
 T0 = 1_800_000_000 // CANDLE * CANDLE
@@ -82,6 +82,16 @@ def test_blow_up_is_told_once_and_the_robot_stays_dead():
     assert live.robots["classic"].blown
     assert sum("Classic blew up" in m for m in live.sent) == 1
     assert "BLOWN UP" in live.report()
+
+
+def test_value_is_the_balance_when_nothing_is_open():
+    bars, r, seen = candles(500), Robot(), 0
+    for i in range(20, 500):
+        r.candle(bars[i], 1, ROBOTS["capped"][1])
+        if not r.units:
+            seen += 1
+            assert r.value(bars[i][4]) == r.balance > 0.5
+    assert seen
 
 
 def test_reset_needs_yes():

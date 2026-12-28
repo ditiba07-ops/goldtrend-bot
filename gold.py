@@ -68,7 +68,7 @@ class Robot:
         self.trades += 1
         self.wins += profit + self.paid > 0
         out.append((profit + self.paid, len(self.entries), t))
-        self.units, self.entries = 0.0, []
+        self.units, self.cost, self.entries = 0.0, 0.0, []
 
     def candle(self, bar, side, rules):
         """Play one closed candle. side is the direction of a new basket if nothing is open. Returns closed baskets."""
@@ -284,7 +284,7 @@ const $=i=>document.getElementById(i),usd=v=>'$'+Math.round(v).toLocaleString('e
 sg=v=>(v<0?'−$':'+$')+Math.abs(v).toLocaleString('en-US',{maximumFractionDigits:2,minimumFractionDigits:2}),
 at=t=>new Date(t*1000).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),
 card=(k,n,v,t)=>`<article><h3><i style="border-color:var(--${k})"></i>${n}</h3><b>${usd(v)}</b><p>${t}</p></article>`;let d;
-function draw(){const s=$('chart'),w=s.clientWidth,h=240,R=w-52,B=h-24,keys=['classic','capped','single','hold'],
+function draw(){const s=$('chart'),w=s.clientWidth,h=240,R=w-62,B=h-24,keys=['classic','capped','single','hold'],
  pts=[[d.started,1,1,1,1],...d.curve,[d.at,...d.robots.map(r=>r.value/1e4),d.hold/1e4]],all=pts.flatMap(p=>p.slice(1));
  let lo=Math.min(...all),hi=Math.max(...all);const pad=Math.max((hi-lo)*.1,.005);lo=Math.max(0,lo-pad);hi+=pad;
  const x0=pts[0][0],x1=Math.max(d.at,x0+3600),X=t=>(t-x0)/(x1-x0)*R,Y=v=>10+(hi-v)/(hi-lo)*(B-10);let g='';
