@@ -23,6 +23,7 @@ Configuration via environment variables (see README.md). Dependencies: requireme
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -634,7 +635,7 @@ class Bot:
                                   "The meme coin bot is off. Add MEME_BOT with the value 1.")
         elif cmd in ("/hunt", "/huntreal", "/huntstop", "/huntsell"):
             await self.send_plain(uid, await self.hunter.command(cmd, args) if self.hunter else
-                                  "HUNTER is off. Add HUNT with the value 1.")
+                                  "HUNTER is off. Set HUNT to 1.")
 
     async def send_plain(self, chat_id, text):
         """No Markdown: names like EUR_USD would break it."""
@@ -642,6 +643,14 @@ class Bot:
             await self.tg("sendMessage", chat_id=chat_id, text=text)
         except Exception:
             log.exception("could not send to %s", chat_id)
+
+    async def hunt_page(self, request):
+        text = await self.hunter.public() if self.hunter else "HUNTER is off."
+        return web.Response(content_type="text/html", text=(
+            '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+            '<meta http-equiv="refresh" content="30"><title>HUNTER</title>'
+            '<body style="font:17px/1.6 system-ui;margin:24px;white-space:pre-wrap;background:#111;color:#eee">'
+            + html.escape(text)))
 
     async def fx_notify(self, text):
         for uid in self.cfg.admin_ids:
@@ -864,6 +873,7 @@ async def main():
 
     app = web.Application()
     app.router.add_get("/", lambda r: web.Response(text="GoldTrend bot is running"))
+    app.router.add_get("/hunt", bot.hunt_page)
     app.router.add_post("/nowpayments", bot.handle_ipn)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -884,7 +894,7 @@ async def main():
         await bot.fx_notify(f"Trading agent not started: {e}")
     if bot.fx:
         jobs.append(bot.fx_loop())
-    if env("HUNT") == "1":
+    if env("HUNT", "1") == "1":     # on by default, with pretend money
         try:
             bot.hunter = hunter.Hunter(bot.http, bot.db, bot.fx_notify, env("SOLANA_KEY"), env("ANYAPI_KEY"), env("SOLANA_RPC"))
             jobs.append(bot.hunter.loop())

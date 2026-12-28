@@ -156,7 +156,7 @@ the next day (UTC). This lowers the risk of scams but cannot remove it.
 
 **It has not been shown to make money.** Do not use these rules with real money or sell them as signals.
 
-**Setup:** on Railway → Variables add `MEME_BOT` = `1` and redeploy. You get a report every evening. Admin commands:
+**Setup:** on Railway → Variables add `HUNT` = `0` and `MEME_BOT` = `1` and redeploy. You get a report every evening. Admin commands:
 `/meme` (result now, open losses included) and `/memereset` (start again at $100).
 
 ## HUNTER, the meme coin bot that can use real money
@@ -181,8 +181,8 @@ more than 15%. With real money it stops buying after losing 30% of the start amo
 
 | Variable | Value |
 |---|---|
-| `HUNT` | `1` (AURIX is off while HUNTER is on) |
-| `ANYAPI_KEY` | Key from getanyapi.com for searching X. At most 40 searches a day, about $0.50 a month; the smallest top-up is $10 |
+| `HUNT` | Not needed: HUNTER is on with pretend money. `0` turns it off (AURIX only runs when HUNTER is off) |
+| `ANYAPI_KEY` | Key from getanyapi.com for searching X. Without it there are at most 10 free searches a day, and no real money. With it at most 40 searches a day, about $0.50 a month; the smallest top-up is $10 |
 | `SOLANA_KEY` | Only for real money: the private key of a **new** Solana wallet used for nothing else |
 | `SOLANA_RPC` | Optional: your own Solana server address, if the free public one is too slow |
 
@@ -190,7 +190,8 @@ The wallet needs **SOL**, at least $10. Without `SOLANA_KEY` everything is prete
 until you send `/huntreal YES`. The bot needs the volume from the main setup, because it stores the open coin there.
 
 Admin commands: `/hunt` (result now), `/huntreal` (real money), `/huntstop` (no new buys, an open coin is still sold),
-`/huntsell` (sell the open coin now). To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
+`/huntsell` (sell the open coin now). The page `/hunt` on your Railway address shows the pretend result to anyone who has
+the link; it never shows real money or the wallet. To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
 
 ## Before charging people
 
