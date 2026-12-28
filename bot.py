@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from aiohttp import ClientSession, ClientTimeout, web
 
 import forex
+import gold
 import hunter
 import meme
 
@@ -397,6 +398,7 @@ class Bot:
     def __init__(self, cfg: Config, db: DB):
         self.fx = None      # forex agent, set in main() when configured
         self.meme = None    # pretend-money meme coin bot, same
+        self.gold = None    # pretend-money gold martingale test, same
         self.hunter = None  # meme coin bot that can use real money, same
         self.cfg, self.db = cfg, db
         self.api = f"https://api.telegram.org/bot{cfg.token}"
@@ -633,6 +635,9 @@ class Bot:
         elif cmd in ("/meme", "/memereset"):
             await self.send_plain(uid, self.meme.command(cmd) if self.meme else
                                   "The meme coin bot is off. Add MEME_BOT with the value 1.")
+        elif cmd in ("/gold", "/goldreset"):
+            await self.send_plain(uid, self.gold.command(cmd, args) if self.gold else
+                                  "The gold live test is off. Set GOLD to 1.")
         elif cmd in ("/hunt", "/huntreal", "/huntstop", "/huntsell"):
             await self.send_plain(uid, await self.hunter.command(cmd, args) if self.hunter else
                                   "HUNTER is off. Set HUNT to 1.")
@@ -651,6 +656,14 @@ class Bot:
             '<meta http-equiv="refresh" content="30"><title>HUNTER</title>'
             '<body style="font:17px/1.6 system-ui;margin:24px;white-space:pre-wrap;background:#111;color:#eee">'
             + html.escape(text)))
+
+    async def gold_page(self, request):
+        return web.Response(content_type="text/html", text=gold.PAGE)
+
+    async def gold_data(self, request):
+        if not self.gold:
+            return web.Response(status=404, text="The gold live test is off.")
+        return web.json_response(self.gold.data(), headers={"Cache-Control": "no-store"})
 
     async def fx_notify(self, text):
         for uid in self.cfg.admin_ids:
@@ -874,6 +887,8 @@ async def main():
     app = web.Application()
     app.router.add_get("/", lambda r: web.Response(text="GoldTrend bot is running"))
     app.router.add_get("/hunt", bot.hunt_page)
+    app.router.add_get("/gold", bot.gold_page)
+    app.router.add_get("/gold.json", bot.gold_data)
     app.router.add_post("/nowpayments", bot.handle_ipn)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -894,6 +909,9 @@ async def main():
         await bot.fx_notify(f"Trading agent not started: {e}")
     if bot.fx:
         jobs.append(bot.fx_loop())
+    if env("GOLD", "1") == "1":     # on by default; it only has pretend money
+        bot.gold = gold.GoldTest(bot.http, bot.db, bot.fx_notify)
+        jobs.append(bot.gold.loop())
     if env("HUNT", "1") == "1":     # on by default, with pretend money
         try:
             bot.hunter = hunter.Hunter(bot.http, bot.db, bot.fx_notify, env("SOLANA_KEY"), env("ANYAPI_KEY"), env("SOLANA_RPC"))

@@ -1,7 +1,8 @@
 """python -m pytest test_martingale.py   (needs: pip install pytest)"""
 import pytest
 
-from martingale_backtest import SPREAD, Rules, run
+from gold import SPREAD, Rules
+from martingale_backtest import run
 
 
 def bars(*prices, before=100.0):

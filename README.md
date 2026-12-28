@@ -29,7 +29,7 @@ Do everything in your phone's web browser, except the Telegram steps, which happ
 ## 4. Put the code on GitHub (browser, 5 min)
 
 1. Sign up at **github.com** → **+** → New repository → name `goldtrend-bot` → **Private** → Create.
-2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `meme.py`, `hunter.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
+2. Tap **uploading an existing file**, and upload: `bot.py`, `forex.py`, `meme.py`, `hunter.py`, `gold.py`, `requirements.txt`, `Procfile`, `Dockerfile`, `README.md`.
    (Unzip `goldtrend-bot.zip` first in your phone's Files app.)
 3. Commit changes.
 
@@ -196,7 +196,7 @@ the link; it never shows real money or the wallet. To take money out, send `/hun
 ## Gold martingale (experiment, demo only)
 
 `GoldMartingale.mq5` is a MetaTrader 5 robot that adds bigger positions as gold moves against it, like the "99% win rate"
-robots on TikTok. **It wins almost every time and still loses money.** It is separate from the Telegram bot and refuses real accounts.
+robots on TikTok. **It wins almost every time and still loses money.** The MetaTrader robot refuses real accounts.
 
 **Test results**, a new $10,000 account every week from January 2025 to December 2026, each run for 90 days (91 overlapping accounts):
 
@@ -214,6 +214,13 @@ Expert Advisor called `GoldMartingale`, paste the file in and press **Compile**.
 **Algo Trading**. For the classic version set `Multiplier` 2, `MaxLevels` 8, `BasketStop` 0. View > Strategy Tester replays the past.
 
 Repeat the test: see the top of `martingale_backtest.py`.
+
+### Live test
+
+The bot runs Classic, Capped and No adding (one position) and "just holding gold" on the **live** gold price, with $10,000 of pretend money each. It is on by
+default (`GOLD` = `0` turns it off), has no broker and cannot place real orders. Open the page `/gold` on your Railway address
+(anyone with the link can see it). You also get a report every evening and a message when a robot blows up. Admin commands: `/gold` (result now) and
+`/goldreset YES` (start again). It needs the volume from the main setup, or every update starts the test again.
 
 ## Before charging people
 
