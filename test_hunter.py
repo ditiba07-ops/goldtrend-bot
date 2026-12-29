@@ -372,3 +372,10 @@ def test_finds_coins_in_tweets_but_not_in_adverts():
     b.twitter = ""
     run(b, T + 9000)
     assert b.asked.count(hunter.SPOT_QUERY) == 1       # the few free searches are kept for checking coins
+
+
+def test_buttons_without_an_open_coin():
+    b = World(real=False)
+    assert [len(row) for row in b.buttons()] == [3]
+    run(b, T)
+    assert [len(row) for row in b.buttons()] == [1, 3]

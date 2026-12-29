@@ -476,7 +476,8 @@ class Hunter(MemeBot):
 
     def buttons(self):
         p = self.s["pos"]
-        return [[{"text": f"💵 Sell {p['name']} now", "callback_data": f"hunt:/huntsell:{p['id']}"}]] * bool(p) + [
+        sell = [[{"text": f"💵 Sell {p['name']} now", "callback_data": f"hunt:/huntsell:{p['id']}"}]] if p else []
+        return sell + [
             [{"text": f"{'✓ ' if round(self.s['take'] * 100) == n else ''}Sell at +{n}%", "callback_data": f"hunt:/hunttake:{n}"}
              for n in (10, 20, 30)]]
 
@@ -523,6 +524,9 @@ class Hunter(MemeBot):
         return await self.report()
 
     async def loop(self):
-        await self.notify(f"{self.label()} is running. Send /hunt any time to see if it wins or loses.")
+        try:
+            await self.notify(f"{self.label()} is running. Send /hunt any time to see if it wins or loses.")
+        except Exception:                       # a failed message must never stop the bot
+            log.exception("start message failed")
         await asyncio.sleep(60)                 # after an update the old copy of the bot may still be finishing
         await super().loop()
