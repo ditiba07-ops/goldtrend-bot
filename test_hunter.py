@@ -21,7 +21,7 @@ KEY = Keypair()
 
 def c(name="A", **kw):
     return {"id": name, "pair": "p" + name, "name": name, "price": 1.0, "pool": 1e5, "cap": 1e6, "born": T - 1e6, "m5": 1,
-            "h1": 5, "h6": 5, "h24": 40, "volume": 1e5, "day": 6e5, "buys": 30, "sells": 10, **kw}
+            "h1": -5, "h6": 5, "h24": 40, "volume": 1e5, "day": 6e5, "buys": 30, "sells": 10, **kw}
 
 
 def tweet(who, text=None, hours=1, followers=500, days=900):
@@ -124,7 +124,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(hunter.time, "time", lambda: T)
 
 
-@pytest.mark.parametrize("bad", [{"cap": 1e7}, {"cap": 0}, {"h24": 900}, {"h24": -78}, {"h1": -33}, {"h1": 40}, {"h6": -1},
+@pytest.mark.parametrize("bad", [{"cap": 1e7}, {"cap": 0}, {"h24": 900}, {"h24": -78}, {"h1": -33}, {"h1": 5}, {"h6": -1},
                                  {"m5": -20}, {"born": T - 7200}, {"pool": 9000}])
 def test_only_early_and_honest_looking_coins(bad):
     assert early(c(), T) and not early(c(**bad), T)
@@ -163,7 +163,7 @@ def test_real_win():
     assert b.sent == ["buy", "sell"]            # not the same coin again
 
 
-@pytest.mark.parametrize("change", [{"rate": 2.5}, {"sell": True}, {"late": True}])
+@pytest.mark.parametrize("change", [{"rate": 3.0}, {"sell": True}, {"late": True}])
 def test_other_reasons_to_sell(change):
     b = World()
     run(b, T)

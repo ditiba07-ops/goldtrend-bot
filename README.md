@@ -166,7 +166,7 @@ day, often none. **It has not been shown to make money. Use only money you can l
 
 A coin must pass all of these:
 
-1. **Early:** up 5-150% in a day, not jumping or crashing right now, at least 6 hours old, at least $50,000 in the pool, and
+1. **Early:** up 5-150% in a day, but 3-15% down in the last hour (a small dip) and not crashing right now, at least 6 hours old, at least $50,000 in the pool, and
    a total value of at most 50 times the pool (far more is typical of fake coins).
 2. **Scam check:** RugCheck finds no danger and most of the pool is locked.
 3. **Real people on X:** at least 5 different accounts, each older than 180 days with 100 followers, wrote about its exact
@@ -174,8 +174,14 @@ A coin must pass all of these:
 4. **It can be sold:** Jupiter offers at least 97% back for selling it straight away. With real money, Solana also does a
    trial run of the buy first.
 
-One coin gets half of the wallet, at most $25. It sells at +30% (change it with `/hunttake`), at -15%, or after 48 hours. A sudden crash can lose much
-more than 15%. With real money it stops buying after losing 30% of the start amount.
+One coin gets half of the wallet, at most $25. It sells at +15% (change it with `/hunttake`), at -25%, or after 48 hours. A sudden crash can lose much
+more than 25%. With real money it stops buying after losing 30% of the start amount.
+
+**How the numbers were chosen (29 December 2026):** 792 versions of the price rules were tested on 15-minute prices of 42
+Solana meme coins, with 2.2% costs per trade. The versions that looked best before 28 December mostly lost afterwards. Buying
+a small dip held up best: +0.65% per trade before (63 trades) and +4.1% after (8 trades). This is not proof: the likely range
+for all its trades is -2.5% to +4.4% per trade, it lost in one of three periods, and it was picked partly after seeing the
+later prices. The rule about people on X could not be tested on old data.
 
 **Setup** (Railway → Variables; never send these keys to anyone, not in a chat either):
 

@@ -26,7 +26,8 @@ log = logging.getLogger("hunter")
 EXECUTE = "https://api.jup.ag/swap/v2/execute"
 TWITTER = "https://api.getanyapi.com/v1/run/twitter.search?max_cost_usd=0.002"
 RPC = "https://api.mainnet-beta.solana.com"
-TAKE, STOP, HOLD = 0.30, 0.15, 48 * 3600     # TAKE can be changed with /hunttake
+# From a test of 792 versions, see README. TAKE can be changed with /hunttake.
+TAKE, STOP, HOLD = 0.15, 0.25, 48 * 3600
 SHARE = 0.5                 # part of the wallet used for one coin
 MAX_TRADE = 25.0            # dollars, however much is in the wallet
 MIN_TRADE = 3.0             # dollars; below this the fixed costs are too big
@@ -51,9 +52,9 @@ ADVERT = re.compile(r"\bdm\b|\bjoin\b|\bvip\b|\balpha\b|\btg\b|telegram|\bmy\b.{
 # Rules (no network)
 # ---------------------------------------------------------------------------
 def early(c, now):
-    """Going up, but not already gone. A value far above the pool's money is typical of fake coins."""
+    """Up on the day but in a small dip, not already gone. A value far above the pool's money is typical of fake coins."""
     return (basic(c, now) and now - c["born"] >= 6 * 3600 and 0 < c["cap"] <= 50 * c["pool"] and 5 <= c["h24"] <= 150
-            and c["h6"] > 0 and -10 <= c["h1"] <= 20 and c["m5"] > -5)
+            and c["h6"] > 0 and -15 <= c["h1"] <= -3 and c["m5"] > -5)
 
 
 def crowd(tweets, now):
@@ -360,7 +361,7 @@ class Hunter(MemeBot):
         people, key = max(best)
         c = coins[key]
         return {**c, "why": f"{people} different real people wrote about it on X in 6 hours, it is up {c['h24']:.0f}% in a "
-                            f"day (not too late), ${c['pool']:,.0f} in the pool, scam check passed"}
+                            f"day but dipped {-c['h1']:.0f}% in the last hour, ${c['pool']:,.0f} in the pool, scam check passed"}
 
     async def buy(self, c, now):
         have = await self.wallet()
