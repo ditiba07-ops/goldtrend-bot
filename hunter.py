@@ -34,8 +34,10 @@ MIN_TRADE = 3.0             # dollars; below this the fixed costs are too big
 PRETEND = 10.0              # dollars in the pretend wallet
 BUYS_A_DAY = 5
 TOTAL_STOP = 0.30           # real money: no more buying after losing this part of the start amount
-SEARCHES_A_DAY = 40         # paid X searches
-FREE_SEARCHES = 10          # without a key: AnyAPI allows a few free ones a day
+SEARCHES_A_DAY = 100        # paid X searches
+FREE_SEARCHES = 12          # without a key: AnyAPI allows about 13 free ones a day
+SPOT = 3600                 # seconds between searches for coins people post on X (only with a key)
+SPOT_QUERY = "(solana OR memecoin) pump min_faves:5 -filter:replies"
 ASK_AGAIN = 2 * 3600        # seconds before the same coin is looked up on X again
 REST = 7 * 86400            # seconds before the same coin may be bought again
 PEOPLE = 5                  # different real people in the last six hours
@@ -43,6 +45,7 @@ EXTRA = 0.01                # SOL a buy may cost on top of the coin itself (netw
 LANDED = 150                # seconds after which an unconfirmed buy can no longer happen
 LAMPORTS = 1_000_000_000
 
+ADDRESS = re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b")
 ADVERT = re.compile(r"\bdm\b|\bjoin\b|\bvip\b|\balpha\b|\btg\b|telegram|\bmy\b.{0,20}\bcalls?\b|early call|\b\d+(\.\d+)?x\b"
                     r"|live ?stream|\blive\b|\bclaim\b|rewards?\b|allocation|\bvote\b|giveaway|airdrop|new listing"
                     r"|premium|\bpump ?fun\b", re.I)
@@ -117,7 +120,7 @@ class Hunter(MemeBot):
         self.looked = "not yet"
         self.s = {"mode": "pretend", "want": None, "paused": False, "pos": None, "pending": None, "cash": None,
                   "start": None, "since_pl": 0.0, "pretend": ledger(), "real": ledger(), "day": None, "buys": 0,
-                  "searches": 0, "take": TAKE, "told": [], "asked": {}, "sold": {}, "reported": None, "usd": None,
+                  "searches": 0, "spotted": 0, "take": TAKE, "told": [], "asked": {}, "sold": {}, "reported": None, "usd": None,
                   **(db.get_json(self.KEY) or {})}
         if self.real and not self.key:
             raise ValueError("it was trading real money, but SOLANA_KEY is missing")
@@ -170,11 +173,21 @@ class Hunter(MemeBot):
         except (KeyError, TypeError, ValueError):
             return None
 
-    async def tweets(self, coin):
-        """The newest tweets with the coin's exact address (names are copied by fake coins), or None."""
+    async def spot(self, now):
+        """Adds coins that people post on X to the watch list. They must still pass every check."""
+        if not self.twitter or now - self.s["spotted"] < SPOT or self.s["searches"] >= self.searches:
+            return
+        self.s["spotted"] = now
+        for t in await self.tweets(SPOT_QUERY) or []:
+            text = t.get("text") or ""
+            if not ADVERT.search(text):
+                self.watch.update(dict.fromkeys(ADDRESS.findall(text), now))
+
+    async def tweets(self, query):
+        """The newest tweets for a search, or None. For one coin, search its exact address: fake coins copy names."""
         self.s["searches"] += 1
         self.save()
-        status, d = await self.post("twitter", TWITTER, {"query": coin, "queryType": "Latest"},
+        status, d = await self.post("twitter", TWITTER, {"query": query, "queryType": "Latest"},
                                     {"Authorization": f"Bearer {self.twitter}"} if self.twitter
                                     else {"X-Anyapi-Keyless": "1"})
         if not self.twitter and status in (401, 402, 403, 429):
@@ -414,6 +427,7 @@ class Hunter(MemeBot):
                     s["cash"] = PRETEND / s["usd"]
                 if discover:
                     await self.discover(now)
+                    await self.spot(now)
                 c = await self.choose(await self.prices(now), now)
                 if c and not s["paused"] and not s["want"]:
                     await self.buy(c, now)

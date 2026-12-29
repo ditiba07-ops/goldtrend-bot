@@ -91,6 +91,7 @@ class World(Hunter):
 
     async def post(self, what, url, body, headers=None):
         if what == "twitter":
+            self.asked = getattr(self, "asked", []) + [body["query"]]
             return 200, {"output": {"data": {"items": self.crowd}}}
         if what == "execute":
             q = self.db.get_json("hunter")["pending"]       # must be stored before the order is sent
@@ -360,3 +361,14 @@ def test_buttons_only_work_for_admins(tmp_path):
     assert not b.hunter.s["pos"].get("sell")
     asyncio.run(press(1))
     assert b.hunter.s["pos"]["sell"] and "Selling A" in out[-1]["text"] and out[-1]["reply_markup"]
+
+
+def test_finds_coins_in_tweets_but_not_in_adverts():
+    good, bad = "4DQuaTikwvKPQVm6rnsAz6WuccXS6tLgdhsyNguupump", "G3mPQhLpPTPKnPnN5K4XL2E7E3BKqDFdQ7FwumEe2LYR"
+    b = World(real=False)
+    b.crowd = [tweet("a", f"I like solana:{good} today"), tweet("b", f"it did 15x, now buy {bad}"), {"text": None}]
+    run(b, T, T + 60)
+    assert good in b.watch and bad not in b.watch and b.asked.count(hunter.SPOT_QUERY) == 1
+    b.twitter = ""
+    run(b, T + 9000)
+    assert b.asked.count(hunter.SPOT_QUERY) == 1       # the few free searches are kept for checking coins

@@ -188,7 +188,7 @@ later prices. The rule about people on X could not be tested on old data.
 | Variable | Value |
 |---|---|
 | `HUNT` | Not needed: HUNTER is on with pretend money. `0` turns it off (AURIX only runs when HUNTER is off) |
-| `ANYAPI_KEY` | Key from getanyapi.com for searching X. Without it there are at most 10 free searches a day, and no real money. With it at most 40 searches a day, about $0.50 a month; the smallest top-up is $10 |
+| `ANYAPI_KEY` | Key from getanyapi.com for searching X. Without it there are at most 12 free searches a day, and no real money. With it at most 100 searches a day (about $1.20 a month), and once an hour it also looks for new coins in tweets; the smallest top-up is $10 |
 | `SOLANA_KEY` | Only for real money: the private key of a **new** Solana wallet used for nothing else |
 | `SOLANA_RPC` | Optional: your own Solana server address, if the free public one is too slow |
 
