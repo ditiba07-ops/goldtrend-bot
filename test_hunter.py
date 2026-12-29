@@ -253,10 +253,10 @@ def test_stops_after_losing_too_much():
     assert b.s["paused"] and "stopped buying" in b.said[-1]
 
 
-def test_two_buys_a_day():
+def test_daily_buy_limit():
     b = World()
     run(b, T - 1)                               # sets the day
-    b.s.update(pos=None, sold={}, asked={}, buys=2)
+    b.s.update(pos=None, sold={}, asked={}, buys=hunter.BUYS_A_DAY)
     run(b, T)
     assert b.sent == ["buy"]
 
@@ -317,3 +317,46 @@ def test_web_page_never_shows_the_wallet():
     assert "pretend" in asyncio.run(b.public())
     b.s["mode"] = "real"
     assert str(KEY.pubkey()) not in asyncio.run(b.public())
+
+
+def test_own_profit_target():
+    b = World()
+    run(b, T)
+    b.rate = 1.75                               # about +13%
+    run(b, T + 30)
+    assert b.sent == ["buy"]
+    for bad in ([], ["abc"], ["1"], ["nan"], ["-5"]):
+        assert "To change it" in asyncio.run(b.command("/hunttake", bad)) and b.s["take"] == hunter.TAKE
+    asyncio.run(b.command("/hunttake", ["10%"]))
+    run(b, T + 60)
+    assert b.sent == ["buy", "sell"] and b.s["real"]["wins"] == 1
+
+
+def test_old_sell_button_does_not_sell_another_coin():
+    b = World()
+    run(b, T)
+    assert all(len(x["callback_data"]) <= 64 for row in b.buttons() for x in row)
+    assert "already sold" in asyncio.run(b.command("/huntsell", ["B"])) and not b.s["pos"].get("sell")
+    asyncio.run(b.command("/huntsell", ["A"]))
+    run(b, T + 30)
+    assert b.sent == ["buy", "sell"]
+
+
+def test_buttons_only_work_for_admins(tmp_path):
+    import bot
+
+    class Cfg:
+        admin_ids, token = [1], "x"
+    b, out = bot.Bot(Cfg(), bot.DB(str(tmp_path / "t.db"))), []
+
+    async def tg(method, **p):
+        out.append(p)
+    b.tg, b.hunter = tg, World()
+    run(b.hunter, T)
+
+    async def press(uid):
+        await b.on_callback({"id": "c", "from": {"id": uid}, "data": b.hunter.buttons()[0][0]["callback_data"]})
+    asyncio.run(press(2))
+    assert not b.hunter.s["pos"].get("sell")
+    asyncio.run(press(1))
+    assert b.hunter.s["pos"]["sell"] and "Selling A" in out[-1]["text"] and out[-1]["reply_markup"]

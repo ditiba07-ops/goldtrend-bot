@@ -161,7 +161,7 @@ the next day (UTC). This lowers the risk of scams but cannot remove it.
 
 ## HUNTER, the meme coin bot that can use real money
 
-It looks for one good Solana meme coin instead of making many trades. It holds one coin at a time and buys at most two a
+It looks for one good Solana meme coin instead of making many trades. It holds one coin at a time and buys at most five a
 day, often none. **It has not been shown to make money. Use only money you can lose completely.**
 
 A coin must pass all of these:
@@ -174,7 +174,7 @@ A coin must pass all of these:
 4. **It can be sold:** Jupiter offers at least 97% back for selling it straight away. With real money, Solana also does a
    trial run of the buy first.
 
-One coin gets half of the wallet, at most $25. It sells at +30%, at -15%, or after 48 hours. A sudden crash can lose much
+One coin gets half of the wallet, at most $25. It sells at +30% (change it with `/hunttake`), at -15%, or after 48 hours. A sudden crash can lose much
 more than 15%. With real money it stops buying after losing 30% of the start amount.
 
 **Setup** (Railway → Variables; never send these keys to anyone, not in a chat either):
@@ -190,7 +190,8 @@ The wallet needs **SOL**, at least $10. Without `SOLANA_KEY` everything is prete
 until you send `/huntreal YES`. The bot needs the volume from the main setup, because it stores the open coin there.
 
 Admin commands: `/hunt` (result now), `/huntreal` (real money), `/huntstop` (no new buys, an open coin is still sold),
-`/huntsell` (sell the open coin now). The page `/hunt` on your Railway address shows the pretend result to anyone who has
+`/huntsell` (sell the open coin now), `/hunttake 10` (sell when a coin is up 10%). Most of these are also buttons under the
+messages. The page `/hunt` on your Railway address shows the pretend result to anyone who has
 the link; it never shows real money or the wallet. To take money out, send `/huntstop`, then `/huntsell`, and move the SOL in your wallet app.
 
 ## Before charging people
