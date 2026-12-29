@@ -633,14 +633,17 @@ class Bot:
         elif cmd in ("/meme", "/memereset"):
             await self.send_plain(uid, self.meme.command(cmd) if self.meme else
                                   "The meme coin bot is off. Add MEME_BOT with the value 1.")
-        elif cmd in ("/hunt", "/huntreal", "/huntstop", "/huntsell"):
-            await self.send_plain(uid, await self.hunter.command(cmd, args) if self.hunter else
-                                  "HUNTER is off. Set HUNT to 1.")
+        elif cmd in ("/hunt", "/hunttake", "/huntreal", "/huntstop", "/huntsell"):
+            if self.hunter:
+                await self.send_plain(uid, await self.hunter.command(cmd, args), self.hunter.buttons())
+            else:
+                await self.send_plain(uid, "HUNTER is off. Set HUNT to 1.")
 
-    async def send_plain(self, chat_id, text):
+    async def send_plain(self, chat_id, text, buttons=None):
         """No Markdown: names like EUR_USD would break it."""
         try:
-            await self.tg("sendMessage", chat_id=chat_id, text=text)
+            await self.tg("sendMessage", chat_id=chat_id, text=text,
+                          **({"reply_markup": {"inline_keyboard": buttons}} if buttons else {}))
         except Exception:
             log.exception("could not send to %s", chat_id)
 
@@ -656,6 +659,10 @@ class Bot:
         for uid in self.cfg.admin_ids:
             await self.send_plain(uid, text)
 
+    async def hunt_notify(self, text):
+        for uid in self.cfg.admin_ids:
+            await self.send_plain(uid, text, self.hunter and self.hunter.buttons())
+
     async def fx_loop(self):
         while True:
             try:
@@ -668,6 +675,10 @@ class Bot:
         uid = cb["from"]["id"]
         await self.tg("answerCallbackQuery", callback_query_id=cb["id"])
         data = cb.get("data", "")
+        if data.startswith("hunt:") and uid in self.cfg.admin_ids:
+            _, cmd, arg = data.split(":", 2)
+            await self.admin(uid, cmd, [arg])
+            return
         if not data.startswith("buy:"):
             return
         key = data[4:]
@@ -896,7 +907,7 @@ async def main():
         jobs.append(bot.fx_loop())
     if env("HUNT", "1") == "1":     # on by default, with pretend money
         try:
-            bot.hunter = hunter.Hunter(bot.http, bot.db, bot.fx_notify, env("SOLANA_KEY"), env("ANYAPI_KEY"), env("SOLANA_RPC"))
+            bot.hunter = hunter.Hunter(bot.http, bot.db, bot.hunt_notify, env("SOLANA_KEY"), env("ANYAPI_KEY"), env("SOLANA_RPC"))
             jobs.append(bot.hunter.loop())
         except ValueError as e:     # a bad key must not stop the signal bot
             log.error("HUNTER not started: %s", e)

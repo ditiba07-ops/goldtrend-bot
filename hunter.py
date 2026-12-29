@@ -1,5 +1,5 @@
 """
-HUNTER: buys at most one Solana meme coin at a time, two a day, and only when real people talk about it on X.
+HUNTER: buys at most one Solana meme coin at a time, five a day, and only when real people talk about it on X.
 It starts with pretend money. An admin turns on REAL MONEY with "/huntreal YES"; that needs SOLANA_KEY.
 Runs inside bot.py unless HUNT=0. See README.md. It has not been shown to make money.
 
@@ -26,12 +26,13 @@ log = logging.getLogger("hunter")
 EXECUTE = "https://api.jup.ag/swap/v2/execute"
 TWITTER = "https://api.getanyapi.com/v1/run/twitter.search?max_cost_usd=0.002"
 RPC = "https://api.mainnet-beta.solana.com"
-TAKE, STOP, HOLD = 0.30, 0.15, 48 * 3600
+# From a test of 792 versions, see README. TAKE can be changed with /hunttake.
+TAKE, STOP, HOLD = 0.15, 0.25, 48 * 3600
 SHARE = 0.5                 # part of the wallet used for one coin
 MAX_TRADE = 25.0            # dollars, however much is in the wallet
 MIN_TRADE = 3.0             # dollars; below this the fixed costs are too big
 PRETEND = 10.0              # dollars in the pretend wallet
-BUYS_A_DAY = 2
+BUYS_A_DAY = 5
 TOTAL_STOP = 0.30           # real money: no more buying after losing this part of the start amount
 SEARCHES_A_DAY = 40         # paid X searches
 FREE_SEARCHES = 10          # without a key: AnyAPI allows a few free ones a day
@@ -51,9 +52,9 @@ ADVERT = re.compile(r"\bdm\b|\bjoin\b|\bvip\b|\balpha\b|\btg\b|telegram|\bmy\b.{
 # Rules (no network)
 # ---------------------------------------------------------------------------
 def early(c, now):
-    """Going up, but not already gone. A value far above the pool's money is typical of fake coins."""
+    """Up on the day but in a small dip, not already gone. A value far above the pool's money is typical of fake coins."""
     return (basic(c, now) and now - c["born"] >= 6 * 3600 and 0 < c["cap"] <= 50 * c["pool"] and 5 <= c["h24"] <= 150
-            and c["h6"] > 0 and -10 <= c["h1"] <= 20 and c["m5"] > -5)
+            and c["h6"] > 0 and -15 <= c["h1"] <= -3 and c["m5"] > -5)
 
 
 def crowd(tweets, now):
@@ -116,7 +117,7 @@ class Hunter(MemeBot):
         self.looked = "not yet"
         self.s = {"mode": "pretend", "want": None, "paused": False, "pos": None, "pending": None, "cash": None,
                   "start": None, "since_pl": 0.0, "pretend": ledger(), "real": ledger(), "day": None, "buys": 0,
-                  "searches": 0, "told": [], "asked": {}, "sold": {}, "reported": None, "usd": None,
+                  "searches": 0, "take": TAKE, "told": [], "asked": {}, "sold": {}, "reported": None, "usd": None,
                   **(db.get_json(self.KEY) or {})}
         if self.real and not self.key:
             raise ValueError("it was trading real money, but SOLANA_KEY is missing")
@@ -277,7 +278,7 @@ class Hunter(MemeBot):
             s["cash"] -= paid + costs
         self.save()
         await self.notify(f"{self.label()}\n🟢 Bought {c['name']} for {self.money(paid)}\n\nWhy: {c['why']}\n\n"
-                          f"It sells at +{TAKE:.0%}, at -{STOP:.0%}, or after {HOLD // 3600} hours. A sudden crash can lose "
+                          f"It sells at +{s['take']:.0%}, at -{STOP:.0%}, or after {HOLD // 3600} hours. A sudden crash can lose "
                           f"more.\nhttps://dexscreener.com/solana/{c['id']}")
 
     async def closed(self, got):
@@ -325,9 +326,9 @@ class Hunter(MemeBot):
                 await self.tell_once("stuck" + p["id"], f"⚠️ Nobody buys {p['name']} right now. HUNTER keeps trying to sell it.")
             return
         p.pop("stuck", None)
-        p["value"] = got / LAMPORTS
+        p["value"], p["checked"] = got / LAMPORTS, now
         gain = p["value"] / p["paid"] - 1
-        if not (gain >= TAKE or gain <= -STOP or now - p["at"] > HOLD or p.get("sell")):
+        if not (gain >= self.s["take"] or gain <= -STOP or now - p["at"] > HOLD or p.get("sell")):
             return
         if not p["real"]:
             await self.closed(p["value"])
@@ -360,7 +361,7 @@ class Hunter(MemeBot):
         people, key = max(best)
         c = coins[key]
         return {**c, "why": f"{people} different real people wrote about it on X in 6 hours, it is up {c['h24']:.0f}% in a "
-                            f"day (not too late), ${c['pool']:,.0f} in the pool, scam check passed"}
+                            f"day but dipped {-c['h1']:.0f}% in the last hour, ${c['pool']:,.0f} in the pool, scam check passed"}
 
     async def buy(self, c, now):
         have = await self.wallet()
@@ -435,13 +436,17 @@ class Hunter(MemeBot):
         s, book = self.s, self.s[self.s["mode"]]
         have, p = await self.wallet(), s["pos"]
         out = [self.label(), "Buying is stopped" if s["paused"] else "Not buying: add ANYAPI_KEY so it can search X"
-               if self.real and not self.twitter else "Looking for coins", ""]
+               if self.real and not self.twitter else f"Holding {p['name']}, looks for the next coin after selling it" if p
+               else "Looking for coins", ""]
         out.append("Wallet: " + ("unknown right now" if have is None else self.money(have)))
         if self.real:
             out.append(f"Address: {self.key.pubkey()}")
         if p:
             out.append(f"Open: {p['name']}, bought for {self.money(p['paid'])}, now {p['value'] / p['paid'] - 1:+.1%}"
                        + (" (nobody buys it right now)" if p.get("stuck") else ""))
+            if p.get("checked"):
+                out.append(f"Price checked at {datetime.fromtimestamp(p['checked'], timezone.utc):%H:%M:%S} UTC")
+        out.append(f"Sells at: +{s['take']:.0%} or -{STOP:.0%}")
         if s["pending"]:
             out.append("An order is being checked.")
         out += [f"Closed: {book['wins']} won, {book['losses']} lost, together {self.money(book['pl'], True)}",
@@ -455,19 +460,35 @@ class Hunter(MemeBot):
         """The report for the web page. Real money and the wallet are never shown there."""
         return "HUNTER uses real money now. Send /hunt to the bot in Telegram." if self.real else await self.report()
 
+    def buttons(self):
+        p = self.s["pos"]
+        return [[{"text": f"💵 Sell {p['name']} now", "callback_data": f"hunt:/huntsell:{p['id']}"}]] * bool(p) + [
+            [{"text": f"{'✓ ' if round(self.s['take'] * 100) == n else ''}Sell at +{n}%", "callback_data": f"hunt:/hunttake:{n}"}
+             for n in (10, 20, 30)]]
+
     async def command(self, cmd, args=()):
-        """/hunt, /huntreal YES, /huntstop, /huntsell (admins only, checked by the bot)."""
+        """/hunt, /hunttake 10, /huntsell, /huntstop, /huntreal YES (admins only, checked by the bot)."""
         s = self.s
         if cmd == "/huntstop":
             s.update(paused=True, want=None)
             self.save()
             return "Stopped: no new buys. An open coin is still watched and sold. /huntsell sells it now."
         if cmd == "/huntsell":
-            if not s["pos"]:
-                return "There is no open coin."
+            if not s["pos"] or args and args[0] != s["pos"]["id"]:      # a button belongs to one coin
+                return "That coin is already sold." if args else "There is no open coin."
             s["pos"]["sell"] = True
             self.save()
             return f"Selling {s['pos']['name']} within about a minute."
+        if cmd == "/hunttake":
+            try:
+                percent = float(args[0].strip("+%"))
+            except (IndexError, ValueError):
+                percent = 0
+            if not 3 <= percent <= 500:
+                return f"It sells at +{s['take']:.0%} now. To change it, send for example: /hunttake 10 (from 3 to 500)"
+            s["take"] = percent / 100
+            self.save()
+            return f"OK. From now on it sells when a coin is up {percent:g}%, also the open one. The stop stays at -{STOP:.0%}."
         if cmd == "/huntreal":
             if not self.key or not self.twitter:
                 return "First add SOLANA_KEY and ANYAPI_KEY in Railway. See README."
